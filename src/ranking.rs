@@ -29,7 +29,16 @@ impl RankingRequest {
     }
 
     pub fn parse_ranks(ranks: &str) -> Result<Vec<i32>, AppError> {
-        let mut parsed = Vec::new();
+        let mut count = 1usize;
+        for byte in ranks.bytes() {
+            if byte == b',' {
+                count += 1;
+                if count > 20 {
+                    return Err(AppError::InvalidRankingQuery);
+                }
+            }
+        }
+        let mut parsed = Vec::with_capacity(count);
         for rank in ranks.split(',') {
             let rank = rank
                 .parse::<i32>()
@@ -37,15 +46,9 @@ impl RankingRequest {
                 .filter(|rank| *rank > 0)
                 .ok_or(AppError::InvalidRankingQuery)?;
             parsed.push(rank);
-            if parsed.len() > 20 {
-                return Err(AppError::InvalidRankingQuery);
-            }
         }
         parsed.sort_unstable();
         parsed.dedup();
-        if parsed.is_empty() {
-            return Err(AppError::InvalidRankingQuery);
-        }
         Ok(parsed)
     }
 
@@ -160,16 +163,14 @@ impl RankingService {
         };
 
         let mut state = slot.lock().await;
+        let now = Instant::now();
         if let Some(snapshot) = &state.snapshot {
-            if snapshot.fetched_at.elapsed() < self.policy.fresh {
-                return Ok(response(region, &request, snapshot, "fresh"));
+            if now.saturating_duration_since(snapshot.fetched_at) < self.policy.fresh {
+                return Ok(response(region, &request, snapshot, "fresh", now));
             }
         }
-        if state
-            .retry_after
-            .is_some_and(|until| Instant::now() < until)
-        {
-            return cached_or_error(region, &request, &state, self.policy.stale);
+        if state.retry_after.is_some_and(|until| now < until) {
+            return cached_or_error(region, &request, &state, self.policy.stale, now);
         }
 
         let result = self
@@ -180,38 +181,52 @@ impl RankingService {
                 validate_points(&request, &points)?;
                 Ok(points)
             });
+        let now = Instant::now();
         match result {
             Ok(points) => {
                 let observed_at_unix_ms = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .expect("system clock predates Unix epoch")
                     .as_millis();
-                state.snapshot = Some(Snapshot {
-                    points,
-                    observed_at_unix_ms,
-                    fetched_at: Instant::now(),
-                });
                 state.retry_after = None;
                 state.last_error = None;
-                Ok(response(
-                    region,
-                    &request,
-                    state.snapshot.as_ref().expect("snapshot just written"),
-                    "fresh",
-                ))
+                let snapshot = state.snapshot.insert(Snapshot {
+                    points,
+                    observed_at_unix_ms,
+                    fetched_at: now,
+                });
+                Ok(response(region, &request, snapshot, "fresh", now))
             }
             Err(error) => {
-                state.retry_after = Some(Instant::now() + self.policy.retry);
+                state.retry_after = Some(now + self.policy.retry);
                 state.last_error = Some(error);
-                cached_or_error(region, &request, &state, self.policy.stale)
+                cached_or_error(region, &request, &state, self.policy.stale, now)
             }
         }
     }
 }
 
 fn validate_points(request: &RankingRequest, points: &[RankingPoint]) -> Result<(), AppError> {
+    if request.ranks.len() <= u64::BITS as usize {
+        let mut seen = 0u64;
+        for item in points {
+            if item.point < 0 {
+                return Err(AppError::UpstreamInvalidResponse);
+            }
+            let Some(idx) = request.ranks.iter().position(|&rank| rank == item.rank) else {
+                return Err(AppError::UpstreamInvalidResponse);
+            };
+            let bit = 1u64 << idx;
+            if seen & bit != 0 {
+                return Err(AppError::UpstreamInvalidResponse);
+            }
+            seen |= bit;
+        }
+        return Ok(());
+    }
+
     let requested: HashSet<i32> = request.ranks.iter().copied().collect();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::with_capacity(points.len());
     if points
         .iter()
         .any(|item| item.point < 0 || !requested.contains(&item.rank) || !seen.insert(item.rank))
@@ -226,10 +241,11 @@ fn cached_or_error(
     request: &RankingRequest,
     state: &SlotState,
     stale_ttl: Duration,
+    now: Instant,
 ) -> Result<CutoffResponse, AppError> {
     if let Some(snapshot) = &state.snapshot {
-        if snapshot.fetched_at.elapsed() < stale_ttl {
-            return Ok(response(region, request, snapshot, "stale"));
+        if now.saturating_duration_since(snapshot.fetched_at) < stale_ttl {
+            return Ok(response(region, request, snapshot, "stale", now));
         }
     }
     Err(state
@@ -243,28 +259,35 @@ fn response(
     request: &RankingRequest,
     snapshot: &Snapshot,
     status: &'static str,
+    now: Instant,
 ) -> CutoffResponse {
-    let points: HashMap<i32, i32> = snapshot
-        .points
+    let mut complete = true;
+    let cutoffs = request
+        .ranks
         .iter()
-        .map(|point| (point.rank, point.point))
+        .map(|&rank| {
+            let point = snapshot
+                .points
+                .iter()
+                .find(|point| point.rank == rank)
+                .map(|point| point.point);
+            if point.is_none() {
+                complete = false;
+            }
+            Cutoff { rank, point }
+        })
         .collect();
     CutoffResponse {
         region,
         event_id: request.event_id,
         source: "official_game_service",
         status,
-        complete: request.ranks.iter().all(|rank| points.contains_key(rank)),
+        complete,
         observed_at_unix_ms: snapshot.observed_at_unix_ms,
-        age_ms: snapshot.fetched_at.elapsed().as_millis(),
-        cutoffs: request
-            .ranks
-            .iter()
-            .map(|rank| Cutoff {
-                rank: *rank,
-                point: points.get(rank).copied(),
-            })
-            .collect(),
+        age_ms: now
+            .saturating_duration_since(snapshot.fetched_at)
+            .as_millis(),
+        cutoffs,
     }
 }
 
@@ -358,5 +381,19 @@ mod tests {
         )
         .is_ok());
         assert!(validate_points(&request, &[]).is_ok());
+
+        let twenty = (1..=20)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(RankingRequest::parse_ranks(&twenty).unwrap().len(), 20);
+        let twenty_one = (1..=21)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(matches!(
+            RankingRequest::parse_ranks(&twenty_one),
+            Err(AppError::InvalidRankingQuery)
+        ));
     }
 }

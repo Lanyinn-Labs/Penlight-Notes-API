@@ -16,6 +16,8 @@ pub struct Event {
     pub total_music_ranking_enabled: bool,
 }
 
+const JST: FixedOffset = FixedOffset::east_opt(9 * 3600).unwrap();
+
 impl Event {
     pub fn from_master(value: &Value) -> Result<Self, AppError> {
         let id = value["_id"]
@@ -28,9 +30,7 @@ impl Event {
                 .ok_or(AppError::MasterDataUnavailable)?;
             let local = NaiveDateTime::parse_from_str(raw, "%Y/%m/%d %H:%M:%S")
                 .map_err(|_| AppError::MasterDataUnavailable)?;
-            FixedOffset::east_opt(9 * 3600)
-                .unwrap()
-                .from_local_datetime(&local)
+            JST.from_local_datetime(&local)
                 .single()
                 .map(|time| time.with_timezone(&Utc))
                 .ok_or(AppError::MasterDataUnavailable)
@@ -63,16 +63,17 @@ impl Event {
 }
 
 pub fn current(entries: &[Value], now: DateTime<Utc>) -> Result<Event, AppError> {
-    let events = entries
-        .iter()
-        .map(Event::from_master)
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut active = events.into_iter().filter(|event| event.is_active(now));
-    let event = active.next().ok_or(AppError::NotFound)?;
-    if active.next().is_some() {
-        return Err(AppError::MasterDataUnavailable);
+    let mut active = None;
+    for entry in entries {
+        let event = Event::from_master(entry)?;
+        if event.is_active(now) {
+            if active.is_some() {
+                return Err(AppError::MasterDataUnavailable);
+            }
+            active = Some(event);
+        }
     }
-    Ok(event)
+    active.ok_or(AppError::NotFound)
 }
 
 #[cfg(test)]

@@ -3,7 +3,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use serde_json::json;
+use serde::Serialize;
 use thiserror::Error;
 
 #[derive(Clone, Debug, Error)]
@@ -84,7 +84,12 @@ impl IntoResponse for AppError {
         };
         let mut response = (
             status,
-            Json(json!({"error": {"code": code, "message": self.to_string()}})),
+            Json(ErrorEnvelope {
+                error: ErrorBody {
+                    code,
+                    message: DisplayMessage(&self),
+                },
+            }),
         )
             .into_response();
         if status == StatusCode::TOO_MANY_REQUESTS {
@@ -93,5 +98,24 @@ impl IntoResponse for AppError {
                 .insert("retry-after", axum::http::HeaderValue::from_static("1"));
         }
         response
+    }
+}
+
+#[derive(Serialize)]
+struct ErrorEnvelope<'a> {
+    error: ErrorBody<'a>,
+}
+
+#[derive(Serialize)]
+struct ErrorBody<'a> {
+    code: &'static str,
+    message: DisplayMessage<'a>,
+}
+
+struct DisplayMessage<'a>(&'a AppError);
+
+impl Serialize for DisplayMessage<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self.0)
     }
 }

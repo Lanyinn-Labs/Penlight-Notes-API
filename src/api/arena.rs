@@ -1,12 +1,13 @@
 //! Gekisou Arena routes: current season, leagues overview, and ranking rewards.
 use super::{
     events::CutoffQuery,
-    handlers::{online, positive},
+    handlers::{
+        envelope_json, jp_master_backend, jp_master_table, online, positive, JpMasterBackend,
+    },
     SharedState,
 };
 use crate::{
-    arena::{self, ArenaLeague, ArenaRankingReward},
-    client::sirius::envelope,
+    arena::{self, ArenaLeague, ArenaRankingReward, ArenaSeason},
     error::AppError,
     offline_master,
     ranking::RankingRequest,
@@ -14,51 +15,60 @@ use crate::{
 };
 use axum::{
     extract::{rejection::QueryRejection, Path, Query, State},
+    response::IntoResponse,
     Json,
 };
-use serde::Deserialize;
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sirius_api_proxy::peer::Operation;
 
-pub(crate) async fn arena_table(
-    state: &SharedState,
-    region: Region,
-    table: &str,
-) -> Result<Value, AppError> {
-    if !state.config.region(region).enabled {
-        return Err(AppError::RegionDisabled);
-    }
-    if region != Region::Jp {
-        return Err(AppError::ProtocolPending);
-    }
-    if let Some(client) = state
-        .sirius
-        .as_ref()
-        .filter(|client| client.master_configured())
-    {
-        return client.master_records(table).await;
-    }
-    let directory = state
-        .config
-        .region(region)
-        .master_dir
-        .as_deref()
+#[derive(Serialize)]
+struct CurrentArenaResponse {
+    region: &'static str,
+    source: Value,
+    master_version: Value,
+    snapshot: Value,
+    season: ArenaSeason,
+    leagues: Vec<ArenaLeague>,
+}
+
+fn parse_current_season(
+    season_doc: &Value,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<ArenaSeason, AppError> {
+    let season_entries = season_doc["entries"]
+        .as_array()
         .ok_or(AppError::MasterDataUnavailable)?;
-    offline_master::records(region, directory, table).await
+    arena::current_season(season_entries, now)
 }
 
 pub async fn current_arena(
     State(state): State<SharedState>,
     Path(region): Path<String>,
-) -> Result<Json<Value>, AppError> {
+) -> Result<impl IntoResponse, AppError> {
     let region = Region::parse(&region)?;
-    let season_doc = arena_table(&state, region, "MasterArenaSeason").await?;
-    let season_entries = season_doc["entries"]
-        .as_array()
-        .ok_or(AppError::MasterDataUnavailable)?;
-    let season = arena::current_season(season_entries, chrono::Utc::now())?;
-
-    let league_doc = arena_table(&state, region, "MasterArenaLeague").await?;
+    let now = chrono::Utc::now();
+    let (mut season_doc, season, league_doc) = match jp_master_backend(&state, region)? {
+        JpMasterBackend::Online(client) => {
+            let manifest = client.master_manifest().await?;
+            let season_doc = client
+                .master_records_at(&manifest, "MasterArenaSeason")
+                .await?;
+            let season = parse_current_season(&season_doc, now)?;
+            let league_doc = client
+                .master_records_at(&manifest, "MasterArenaLeague")
+                .await?;
+            (season_doc, season, league_doc)
+        }
+        JpMasterBackend::Offline(directory) => {
+            let season_doc =
+                offline_master::records(region, directory, "MasterArenaSeason").await?;
+            let season = parse_current_season(&season_doc, now)?;
+            let league_doc =
+                offline_master::records(region, directory, "MasterArenaLeague").await?;
+            (season_doc, season, league_doc)
+        }
+    };
     let league_entries = league_doc["entries"]
         .as_array()
         .ok_or(AppError::MasterDataUnavailable)?;
@@ -67,14 +77,14 @@ pub async fn current_arena(
         .map(ArenaLeague::from_master)
         .collect::<Result<Vec<_>, _>>()?;
 
-    Ok(Json(json!({
-        "region": "jp",
-        "source": season_doc["source"],
-        "master_version": season_doc["master_version"],
-        "snapshot": season_doc["snapshot"],
-        "season": season,
-        "leagues": leagues,
-    })))
+    Ok(Json(CurrentArenaResponse {
+        region: "jp",
+        source: season_doc["source"].take(),
+        master_version: season_doc["master_version"].take(),
+        snapshot: season_doc["snapshot"].take(),
+        season,
+        leagues,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -84,14 +94,27 @@ pub struct RankingRewardsQuery {
     league_id: Option<i64>,
 }
 
+#[derive(Serialize)]
+struct RankingRewardsResponse {
+    region: &'static str,
+    source: Value,
+    master_version: Value,
+    snapshot: Value,
+    rewards: Vec<ArenaRankingReward>,
+}
+
 pub async fn ranking_rewards(
     State(state): State<SharedState>,
     Path(region): Path<String>,
     query: Result<Query<RankingRewardsQuery>, QueryRejection>,
-) -> Result<Json<Value>, AppError> {
+) -> Result<impl IntoResponse, AppError> {
     let region = Region::parse(&region)?;
     let Query(query) = query.map_err(|_| AppError::InvalidQuery)?;
-    let reward_doc = arena_table(&state, region, "MasterArenaRankingReward").await?;
+    let _ = jp_master_backend(&state, region)?;
+    if query.league_id.is_some_and(|id| id <= 0) {
+        return Err(AppError::InvalidQuery);
+    }
+    let mut reward_doc = jp_master_table(&state, region, "MasterArenaRankingReward").await?;
     let reward_entries = reward_doc["entries"]
         .as_array()
         .ok_or(AppError::MasterDataUnavailable)?;
@@ -100,25 +123,22 @@ pub async fn ranking_rewards(
         .map(ArenaRankingReward::from_master)
         .collect::<Result<Vec<_>, _>>()?;
     if let Some(target_league) = query.league_id {
-        if target_league <= 0 {
-            return Err(AppError::InvalidQuery);
-        }
         rewards.retain(|r| r.league_id == target_league || r.league_id == 0);
     }
-    Ok(Json(json!({
-        "region": "jp",
-        "source": reward_doc["source"],
-        "master_version": reward_doc["master_version"],
-        "snapshot": reward_doc["snapshot"],
-        "rewards": rewards,
-    })))
+    Ok(Json(RankingRewardsResponse {
+        region: "jp",
+        source: reward_doc["source"].take(),
+        master_version: reward_doc["master_version"].take(),
+        snapshot: reward_doc["snapshot"].take(),
+        rewards,
+    }))
 }
 
 pub async fn arena_rankings(
     State(state): State<SharedState>,
     Path((region, season_id, league_id)): Path<(String, String, String)>,
     query: Result<Query<CutoffQuery>, QueryRejection>,
-) -> Result<Json<Value>, AppError> {
+) -> Result<impl IntoResponse, AppError> {
     let Query(query) = query.map_err(|_| AppError::InvalidRankingQuery)?;
     let region = Region::parse(&region)?;
     let client = online(&state, region)?;
@@ -137,6 +157,5 @@ pub async fn arena_rankings(
             ranks,
         })
         .await
-        .map(envelope)
-        .map(Json)
+        .map(envelope_json)
 }

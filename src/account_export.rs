@@ -17,10 +17,10 @@ fn number(row: &Value, key: &str, minimum: i64) -> Result<i64, AppError> {
     Ok(value)
 }
 
-fn rows<'a>(data: &'a Value, key: &str) -> Result<Vec<&'a Value>, AppError> {
+fn rows<'a>(data: &'a Value, key: &str) -> Result<&'a [Value], AppError> {
     match data.get(key) {
-        None => Ok(Vec::new()),
-        Some(Value::Array(rows)) if rows.iter().all(Value::is_object) => Ok(rows.iter().collect()),
+        None => Ok(&[]),
+        Some(Value::Array(rows)) if rows.iter().all(Value::is_object) => Ok(rows.as_slice()),
         _ => Err(AppError::UpstreamInvalidResponse),
     }
 }
@@ -29,23 +29,25 @@ fn collection(
     data: &Value,
     key: &str,
     identity: &str,
+    id_target: &str,
     fields: &[(&str, &str, i64)],
 ) -> Result<Vec<Value>, AppError> {
-    let mut seen = HashSet::new();
-    rows(data, key)?
-        .into_iter()
-        .map(|row| {
-            let id = number(row, identity, 1)?;
-            if !seen.insert(id) {
-                return Err(AppError::UpstreamInvalidResponse);
-            }
-            let mut output = serde_json::Map::new();
-            for &(source, target, minimum) in fields {
-                output.insert(target.into(), json!(number(row, source, minimum)?));
-            }
-            Ok(Value::Object(output))
-        })
-        .collect()
+    let entries = rows(data, key)?;
+    let mut seen = HashSet::with_capacity(entries.len());
+    let mut output = Vec::with_capacity(entries.len());
+    for row in entries {
+        let id = number(row, identity, 1)?;
+        if !seen.insert(id) {
+            return Err(AppError::UpstreamInvalidResponse);
+        }
+        let mut object = serde_json::Map::new();
+        object.insert(id_target.into(), Value::from(id));
+        for &(source, target, minimum) in fields {
+            object.insert(target.into(), Value::from(number(row, source, minimum)?));
+        }
+        output.push(Value::Object(object));
+    }
+    Ok(output)
 }
 
 pub fn snapshot(raw: &Value, exported_at: &str) -> Result<Value, AppError> {
@@ -54,12 +56,13 @@ pub fn snapshot(raw: &Value, exported_at: &str) -> Result<Value, AppError> {
         .filter(|value| value.is_object())
         .ok_or(AppError::UpstreamInvalidResponse)?;
     let profile = &data["myProfile"];
-    let profile_id = profile["profileId"]
-        .as_str()
-        .map(str::to_owned)
-        .or_else(|| profile["profileId"].as_u64().map(|id| id.to_string()))
-        .filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
-        .ok_or(AppError::UpstreamInvalidResponse)?;
+    let profile_id = match &profile["profileId"] {
+        Value::String(id) if !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()) => {
+            Value::String(id.clone())
+        }
+        Value::Number(id) if id.is_u64() => Value::String(id.to_string()),
+        _ => return Err(AppError::UpstreamInvalidResponse),
+    };
     let name = profile["name"]
         .as_str()
         .ok_or(AppError::UpstreamInvalidResponse)?;
@@ -67,8 +70,8 @@ pub fn snapshot(raw: &Value, exported_at: &str) -> Result<Value, AppError> {
         data,
         "memberCards",
         "masterId",
+        "master_id",
         &[
-            ("masterId", "master_id", 1),
             ("exp", "exp", 0),
             ("cardRank", "rank", 1),
             ("awakeCount", "awake", 1),
@@ -79,44 +82,51 @@ pub fn snapshot(raw: &Value, exported_at: &str) -> Result<Value, AppError> {
         data,
         "supportCards",
         "masterId",
-        &[
-            ("masterId", "master_id", 1),
-            ("exp", "exp", 0),
-            ("cardRank", "rank", 1),
-        ],
+        "master_id",
+        &[("exp", "exp", 0), ("cardRank", "rank", 1)],
     )?;
     let characters = collection(
         data,
         "characterRank",
         "characterId",
-        &[("characterId", "character_id", 1), ("exp", "exp", 0)],
+        "character_id",
+        &[("exp", "exp", 0)],
     )?;
     let band_items = collection(
         data,
         "bandItems",
         "masterId",
-        &[("masterId", "master_id", 1), ("level", "level", 0)],
+        "master_id",
+        &[("level", "level", 0)],
     )?;
-    let mut decks = Vec::new();
-    let mut seen = HashSet::new();
-    for deck in rows(data, "decks")? {
+    let deck_rows = rows(data, "decks")?;
+    let mut decks = Vec::with_capacity(deck_rows.len());
+    let mut seen = HashSet::with_capacity(deck_rows.len());
+    for deck in deck_rows {
         let id = number(deck, "id", 1)?;
         if !seen.insert(id) {
             return Err(AppError::UpstreamInvalidResponse);
         }
-        let mut slots = Vec::new();
-        let mut indices = HashSet::new();
-        for card in rows(deck, "cards")? {
+        let card_rows = rows(deck, "cards")?;
+        let mut slots = Vec::with_capacity(card_rows.len());
+        let mut indices = HashSet::with_capacity(card_rows.len());
+        for card in card_rows {
             let index = number(card, "slotIndex", 0)?;
             if !indices.insert(index) {
                 return Err(AppError::UpstreamInvalidResponse);
             }
-            slots.push(json!({"index":index,
-                "member_id":number(card,"memberCardId",-1)?.max(0),
-                "snapshot_id":number(card,"supportCardId",-1)?.max(0),
-                "trigger_index":number(card,"performanceOrderIndex",0)?}));
+            slots.push((
+                index,
+                json!({
+                    "index": index,
+                    "member_id": number(card, "memberCardId", -1)?.max(0),
+                    "snapshot_id": number(card, "supportCardId", -1)?.max(0),
+                    "trigger_index": number(card, "performanceOrderIndex", 0)?
+                }),
+            ));
         }
-        slots.sort_by_key(|slot| slot["index"].as_i64());
+        slots.sort_unstable_by_key(|(index, _)| *index);
+        let slots: Vec<Value> = slots.into_iter().map(|(_, slot)| slot).collect();
         decks.push(json!({"id":id, "name":deck["name"].as_str().unwrap_or(""), "slots":slots}));
     }
     Ok(json!({"schema":"ournotes-account@1", "region":"jp",

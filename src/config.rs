@@ -70,17 +70,50 @@ impl Default for Config {
 }
 
 // A single environment reader also allows deterministic tests without mutating process state.
-struct Environment<F>(F);
-impl<F: Fn(&str) -> Option<String>> Environment<F> {
+struct Environment<'a, F> {
+    get: F,
+    defaults: [(&'static str, &'a str); 4],
+}
+impl<'a, F: Fn(&str) -> Option<String>> Environment<'a, F> {
+    fn default_for(&self, name: &str) -> Option<&'a str> {
+        if !(name.starts_with("PENLIGHT_MASTER_") || name.starts_with("PENLIGHT_CDN_")) {
+            return None;
+        }
+        self.defaults
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| *value)
+    }
+    fn with_trimmed<R>(&self, name: &str, f: impl FnOnce(&str) -> R) -> Option<R> {
+        if let Some(value) = (self.get)(name) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some(f(trimmed));
+            }
+        }
+        self.default_for(name).map(f)
+    }
+    fn has(&self, name: &str) -> bool {
+        self.with_trimmed(name, |_| ()).is_some()
+    }
     fn optional(&self, name: &str) -> Option<String> {
-        (self.0)(name)
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
+        if let Some(value) = (self.get)(name) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some(if trimmed.len() == value.len() {
+                    value
+                } else {
+                    trimmed.to_owned()
+                });
+            }
+        }
+        self.default_for(name).map(str::to_owned)
     }
     fn parse_optional<T: FromStr>(&self, name: &str) -> Result<Option<T>, String> {
-        self.optional(name)
-            .map(|value| value.parse().map_err(|_| format!("invalid {name}")))
-            .transpose()
+        self.with_trimmed(name, |value| {
+            value.parse().map_err(|_| format!("invalid {name}"))
+        })
+        .transpose()
     }
     fn parse<T: FromStr>(&self, name: &str, default: T) -> Result<T, String> {
         Ok(self.parse_optional(name)?.unwrap_or(default))
@@ -111,17 +144,10 @@ impl Config {
         get: impl Fn(&str) -> Option<String>,
         release: ClientRelease,
     ) -> Result<Self, String> {
-        let defaults = release.environment_defaults();
-        let values = Environment(|name: &str| {
-            get(name)
-                .filter(|value| !value.trim().is_empty())
-                .or_else(|| {
-                    defaults
-                        .iter()
-                        .find(|(key, _)| *key == name)
-                        .map(|(_, value)| (*value).to_owned())
-                })
-        });
+        let values = Environment {
+            get,
+            defaults: release.environment_defaults(),
+        };
         let mut config = Self::default();
         config.listen = values.parse("PENLIGHT_LISTEN", config.listen)?;
         config.api_key = values.optional("PENLIGHT_API_KEY");
@@ -143,9 +169,11 @@ impl Config {
                     .into(),
             );
         }
-        if let Some(ranks) = values.optional("PENLIGHT_RANKING_DEFAULT_RANKS") {
-            config.ranking_default_ranks = crate::ranking::RankingRequest::parse_ranks(&ranks)
-                .map_err(|_| "invalid PENLIGHT_RANKING_DEFAULT_RANKS")?;
+        if let Some(ranks) = values.with_trimmed("PENLIGHT_RANKING_DEFAULT_RANKS", |ranks| {
+            crate::ranking::RankingRequest::parse_ranks(ranks)
+                .map_err(|_| "invalid PENLIGHT_RANKING_DEFAULT_RANKS")
+        }) {
+            config.ranking_default_ranks = ranks?;
         }
         let cache = &mut config.ranking_cache;
         cache.fresh = values.seconds("PENLIGHT_RANKING_FRESH_SECONDS", cache.fresh)?;
@@ -191,7 +219,7 @@ pub fn load_dotenv() -> Result<(), String> {
 }
 
 fn validate_master_secrets<F: Fn(&str) -> Option<String>>(
-    values: &Environment<F>,
+    values: &Environment<'_, F>,
 ) -> Result<(), String> {
     for name in [
         "PENLIGHT_CDN_USERNAME",
@@ -199,36 +227,51 @@ fn validate_master_secrets<F: Fn(&str) -> Option<String>>(
         "PENLIGHT_MASTER_KEY_HEX",
         "PENLIGHT_MASTER_IV_HEX",
     ] {
-        let value = values
-            .optional(name)
-            .ok_or_else(|| format!("Master download requires {name}"))?;
-        if name == "PENLIGHT_CDN_USERNAME" && value.contains(':') {
-            return Err("invalid PENLIGHT_CDN_USERNAME".into());
-        }
-        if name.starts_with("PENLIGHT_MASTER_")
-            && sirius_api_proxy::master::key_from_hex(&value).is_err()
-        {
-            return Err(format!("invalid {name}: expected 32 bytes of hexadecimal"));
-        }
+        values
+            .with_trimmed(name, |value| {
+                if name == "PENLIGHT_CDN_USERNAME" && value.contains(':') {
+                    return Err("invalid PENLIGHT_CDN_USERNAME".into());
+                }
+                if name.starts_with("PENLIGHT_MASTER_")
+                    && sirius_api_proxy::master::key_from_hex(value).is_err()
+                {
+                    return Err(format!("invalid {name}: expected 32 bytes of hexadecimal"));
+                }
+                Ok(())
+            })
+            .ok_or_else(|| format!("Master download requires {name}"))??;
     }
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MasterMode {
+    Local,
+    Download,
+    Sync,
+}
+
 fn jp_protocol<F: Fn(&str) -> Option<String>>(
-    values: &Environment<F>,
+    values: &Environment<'_, F>,
     snapshot: bool,
     release: &ClientRelease,
 ) -> Result<Option<SiriusConfig>, String> {
-    let mode = values
-        .optional("PENLIGHT_JP_MASTER_MODE")
-        .unwrap_or_else(|| "local".into());
-    if !matches!(mode.as_str(), "local" | "download" | "sync") {
-        return Err("PENLIGHT_JP_MASTER_MODE must be local, download or sync".into());
-    }
+    let mode = match values.with_trimmed("PENLIGHT_JP_MASTER_MODE", |mode| match mode {
+        "local" => Ok(MasterMode::Local),
+        "download" => Ok(MasterMode::Download),
+        "sync" => Ok(MasterMode::Sync),
+        _ => Err("PENLIGHT_JP_MASTER_MODE must be local, download or sync"),
+    }) {
+        Some(result) => result?,
+        None => MasterMode::Local,
+    };
     let accounts = values.optional("PENLIGHT_JP_ACCOUNTS");
-    let online = values.parse("PENLIGHT_JP_ONLINE", accounts.is_some() || mode != "local")?;
+    let online = values.parse(
+        "PENLIGHT_JP_ONLINE",
+        accounts.is_some() || mode != MasterMode::Local,
+    )?;
     if !online {
-        if mode != "local" {
+        if mode != MasterMode::Local {
             return Err("Master download/sync requires PENLIGHT_JP_ONLINE=true".into());
         }
         return Ok(None);
@@ -241,15 +284,15 @@ fn jp_protocol<F: Fn(&str) -> Option<String>>(
                         Some((name, path)) => (Some(name.trim()), path.trim()),
                         None => (None, path.trim()),
                     };
+                    if path.is_empty() {
+                        return Err("PENLIGHT_JP_ACCOUNTS contains an empty path".into());
+                    }
                     let path = PathBuf::from(path);
                     let name = explicit_name
                         .or_else(|| path.file_stem().and_then(|s| s.to_str()))
                         .filter(|name| !name.is_empty())
                         .ok_or("PENLIGHT_JP_ACCOUNTS contains an invalid name or path")?
                         .to_owned();
-                    if path.as_os_str().is_empty() {
-                        return Err("PENLIGHT_JP_ACCOUNTS contains an empty path".into());
-                    }
                     Ok(sirius_api_proxy::accounts::AccountConfig {
                         name,
                         credentials_file: Some(path),
@@ -263,7 +306,7 @@ fn jp_protocol<F: Fn(&str) -> Option<String>>(
         .transpose()?
         .unwrap_or_default();
     let master_directory = values.path("PENLIGHT_JP_MASTER_DIR");
-    if snapshot && (master_directory.is_some() || mode != "local") {
+    if snapshot && (master_directory.is_some() || mode != MasterMode::Local) {
         return Err("configure only one JP Master source: PENLIGHT_JP_SNAPSHOT_DIR or PENLIGHT_JP_MASTER_DIR".into());
     }
     let master_directory = master_directory
@@ -284,11 +327,11 @@ fn jp_protocol<F: Fn(&str) -> Option<String>>(
     upstream.http2_keepalive_timeout_ms =
         values.parse_optional("PENLIGHT_JP_HTTP2_KEEPALIVE_TIMEOUT_MS")?;
     upstream.proxy_url_env = values
-        .optional("PENLIGHT_JP_PROXY_URL")
-        .map(|_| "PENLIGHT_JP_PROXY_URL".into());
+        .has("PENLIGHT_JP_PROXY_URL")
+        .then(|| "PENLIGHT_JP_PROXY_URL".into());
     upstream.proxy_authorization_env = values
-        .optional("PENLIGHT_JP_PROXY_AUTH")
-        .map(|_| "PENLIGHT_JP_PROXY_AUTH".into());
+        .has("PENLIGHT_JP_PROXY_AUTH")
+        .then(|| "PENLIGHT_JP_PROXY_AUTH".into());
     let cache_ttl = values.parse("PENLIGHT_JP_CACHE_TTL_SECONDS", 0u64)?;
     let response_cache = if cache_ttl == 0 {
         Default::default()
@@ -317,10 +360,10 @@ fn jp_protocol<F: Fn(&str) -> Option<String>>(
             ..Default::default()
         }
     });
-    if node_routing.is_some() && values.optional("PENLIGHT_JP_PEER_TOKEN").is_none() {
+    if node_routing.is_some() && !values.has("PENLIGHT_JP_PEER_TOKEN") {
         return Err("peer routing requires PENLIGHT_JP_PEER_TOKEN".into());
     }
-    let master_update = if mode == "download" {
+    let master_update = if mode == MasterMode::Download {
         let mut network = sirius_api_proxy::master_update::Network::master();
         network.connect_timeout_ms = values.parse(
             "PENLIGHT_JP_MASTER_CONNECT_TIMEOUT_MS",
@@ -354,7 +397,7 @@ fn jp_protocol<F: Fn(&str) -> Option<String>>(
     } else {
         None
     };
-    let master_sync = if mode == "sync" {
+    let master_sync = if mode == MasterMode::Sync {
         Some(sirius_api_proxy::master_sync::Config {
             origin: values
                 .optional("PENLIGHT_JP_MASTER_SYNC_ORIGIN")
@@ -422,7 +465,7 @@ fn jp_protocol<F: Fn(&str) -> Option<String>>(
         }
         _ => "invalid JP protocol, account pool or Master policy".into(),
     })?;
-    if mode == "sync" && values.optional("PENLIGHT_JP_MASTER_SYNC_TOKEN").is_none() {
+    if mode == MasterMode::Sync && !values.has("PENLIGHT_JP_MASTER_SYNC_TOKEN") {
         return Err("sync requires PENLIGHT_JP_MASTER_SYNC_TOKEN".into());
     }
     Ok(Some(config))

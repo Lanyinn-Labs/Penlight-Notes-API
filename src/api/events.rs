@@ -1,25 +1,24 @@
 //! Activity routes, verified Master capabilities and cached cutoff responses.
 use super::{
-    handlers::{online, positive},
+    handlers::{envelope_json, jp_master_table, online, positive},
     SharedState,
 };
-use crate::{
-    client::sirius::envelope, error::AppError, offline_master, ranking::RankingRequest,
-    region::Region,
-};
+use crate::{error::AppError, ranking::RankingRequest, region::Region};
 use axum::{
     extract::{rejection::QueryRejection, Path, Query, State},
+    http::{header::CACHE_CONTROL, HeaderValue},
+    response::IntoResponse,
     Json,
 };
-use serde::Deserialize;
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sirius_api_proxy::peer::Operation;
 
 pub async fn event_rankings(
     State(state): State<SharedState>,
     Path((region, event)): Path<(String, String)>,
     query: Result<Query<CutoffQuery>, QueryRejection>,
-) -> Result<Json<Value>, AppError> {
+) -> Result<impl IntoResponse, AppError> {
     let Query(query) = query.map_err(|_| AppError::InvalidRankingQuery)?;
     let request = RankingRequest::parse(
         &event,
@@ -37,22 +36,20 @@ pub async fn event_rankings(
             ranks: request.ranks,
         })
         .await
-        .map(envelope)
-        .map(Json)
+        .map(envelope_json)
 }
 
 pub async fn event_deck(
     State(state): State<SharedState>,
     Path((region, event, player)): Path<(String, String, String)>,
-) -> Result<Json<Value>, AppError> {
+) -> Result<impl IntoResponse, AppError> {
     online(&state, Region::parse(&region)?)?
         .query(Operation::EventDeck {
             event_id: positive(&event)?,
             player_id: player,
         })
         .await
-        .map(envelope)
-        .map(Json)
+        .map(envelope_json)
 }
 
 #[derive(Deserialize)]
@@ -67,29 +64,6 @@ fn parse_cutoff_ranks(state: &SharedState, ranks: Option<&str>) -> Result<Vec<i3
         Some(ranks) => RankingRequest::parse_ranks(ranks),
         None => Ok(state.config.ranking_default_ranks.clone()),
     }
-}
-
-async fn event_table(state: &SharedState, region: Region) -> Result<Value, AppError> {
-    if !state.config.region(region).enabled {
-        return Err(AppError::RegionDisabled);
-    }
-    if region != Region::Jp {
-        return Err(AppError::ProtocolPending);
-    }
-    if let Some(client) = state
-        .sirius
-        .as_ref()
-        .filter(|client| client.master_configured())
-    {
-        return client.master_records("MasterEvent").await;
-    }
-    let directory = state
-        .config
-        .region(region)
-        .master_dir
-        .as_deref()
-        .ok_or(AppError::MasterDataUnavailable)?;
-    offline_master::records(region, directory, "MasterEvent").await
 }
 
 async fn ensure_event_ranking(
@@ -107,7 +81,7 @@ async fn ensure_event_ranking(
     if region != Region::Jp || !configured {
         return Ok(());
     }
-    let document = event_table(state, region).await?;
+    let document = jp_master_table(state, region, "MasterEvent").await?;
     let entries = document["entries"]
         .as_array()
         .ok_or(AppError::MasterDataUnavailable)?;
@@ -126,7 +100,7 @@ async fn active_event(
     state: &SharedState,
     region: Region,
 ) -> Result<(crate::events::Event, Value), AppError> {
-    let document = event_table(state, region).await?;
+    let document = jp_master_table(state, region, "MasterEvent").await?;
     let entries = document["entries"]
         .as_array()
         .ok_or(AppError::MasterDataUnavailable)?;
@@ -136,20 +110,34 @@ async fn active_event(
     ))
 }
 
+#[derive(Serialize)]
+struct CurrentEventResponse {
+    region: &'static str,
+    source: Value,
+    master_version: Value,
+    snapshot: Value,
+    event: crate::events::Event,
+}
+
 pub async fn current_event(
     State(state): State<SharedState>,
     Path(region): Path<String>,
-) -> Result<Json<Value>, AppError> {
-    let (event, document) = active_event(&state, Region::parse(&region)?).await?;
-    Ok(Json(json!({"region":"jp", "source":document["source"],
-        "master_version":document["master_version"], "snapshot":document["snapshot"], "event":event})))
+) -> Result<impl IntoResponse, AppError> {
+    let (event, mut document) = active_event(&state, Region::parse(&region)?).await?;
+    Ok(Json(CurrentEventResponse {
+        region: "jp",
+        source: document["source"].take(),
+        master_version: document["master_version"].take(),
+        snapshot: document["snapshot"].take(),
+        event,
+    }))
 }
 
 pub async fn current_event_cutoffs(
     State(state): State<SharedState>,
     Path(region): Path<String>,
     query: Result<Query<CutoffQuery>, QueryRejection>,
-) -> Result<(axum::http::HeaderMap, Json<Value>), AppError> {
+) -> Result<impl IntoResponse, AppError> {
     let region = Region::parse(&region)?;
     let Query(query) = query.map_err(|_| AppError::InvalidRankingQuery)?;
     // Validate ranks before reading Master data or contacting the game.
@@ -173,16 +161,11 @@ async fn cutoff_response(
     state: &SharedState,
     region: Region,
     request: RankingRequest,
-) -> Result<(axum::http::HeaderMap, Json<Value>), AppError> {
+) -> Result<impl IntoResponse, AppError> {
     let response = state.rankings.get(region, request).await?;
-    let mut headers = axum::http::HeaderMap::new();
-    headers.insert(
-        axum::http::header::CACHE_CONTROL,
-        axum::http::HeaderValue::from_static("private, no-store"),
-    );
     Ok((
-        headers,
-        Json(serde_json::to_value(response).expect("cutoff response is serializable")),
+        [(CACHE_CONTROL, HeaderValue::from_static("private, no-store"))],
+        Json(response),
     ))
 }
 
@@ -190,7 +173,7 @@ pub async fn event_cutoffs(
     State(state): State<SharedState>,
     Path((region, event_id)): Path<(String, String)>,
     query: Result<Query<CutoffQuery>, QueryRejection>,
-) -> Result<(axum::http::HeaderMap, Json<Value>), AppError> {
+) -> Result<impl IntoResponse, AppError> {
     let region = Region::parse(&region)?;
     if !state.config.region(region).enabled {
         return Err(AppError::RegionDisabled);

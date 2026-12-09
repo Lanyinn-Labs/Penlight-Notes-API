@@ -71,57 +71,6 @@ fn assemble(
             "/{region}/arena/ranking-rewards",
             get(arena::ranking_rewards),
         )
-        .route(
-            "/{region}/arena/seasons",
-            get(
-                move |State(state): State<SharedState>, Path(region): Path<String>| async move {
-                    handlers::jp_catalog_list(state, region, "arena-seasons").await
-                },
-            ),
-        )
-        .route(
-            "/{region}/arena/seasons/{id}",
-            get(
-                move |State(state): State<SharedState>,
-                      Path((region, id)): Path<(String, String)>| async move {
-                    handlers::jp_catalog_entry(state, region, "arena-seasons", id).await
-                },
-            ),
-        )
-        .route(
-            "/{region}/arena/leagues",
-            get(
-                move |State(state): State<SharedState>, Path(region): Path<String>| async move {
-                    handlers::jp_catalog_list(state, region, "arena-leagues").await
-                },
-            ),
-        )
-        .route(
-            "/{region}/arena/leagues/{id}",
-            get(
-                move |State(state): State<SharedState>,
-                      Path((region, id)): Path<(String, String)>| async move {
-                    handlers::jp_catalog_entry(state, region, "arena-leagues", id).await
-                },
-            ),
-        )
-        .route(
-            "/{region}/arena/ranks",
-            get(
-                move |State(state): State<SharedState>, Path(region): Path<String>| async move {
-                    handlers::jp_catalog_list(state, region, "arena-ranks").await
-                },
-            ),
-        )
-        .route(
-            "/{region}/arena/ranks/{id}",
-            get(
-                move |State(state): State<SharedState>,
-                      Path((region, id)): Path<(String, String)>| async move {
-                    handlers::jp_catalog_entry(state, region, "arena-ranks", id).await
-                },
-            ),
-        )
         .route("/{region}/events/current", get(events::current_event))
         .route(
             "/{region}/events/current/cutoffs",
@@ -174,25 +123,15 @@ fn assemble(
             ),
         );
     }
+    for &(path_segment, resource) in &[
+        ("arena/seasons", "arena-seasons"),
+        ("arena/leagues", "arena-leagues"),
+        ("arena/ranks", "arena-ranks"),
+    ] {
+        api = register_jp_catalog_routes(api, path_segment, resource);
+    }
     for &resource in offline_master::JP_RESOURCES {
-        api = api
-            .route(
-                &format!("/{{region}}/{resource}"),
-                get(
-                    move |State(state): State<SharedState>, Path(region): Path<String>| async move {
-                        handlers::jp_catalog_list(state, region, resource).await
-                    },
-                ),
-            )
-            .route(
-                &format!("/{{region}}/{resource}/{{id}}"),
-                get(
-                    move |State(state): State<SharedState>,
-                          Path((region, id)): Path<(String, String)>| async move {
-                        handlers::jp_catalog_entry(state, region, resource, id).await
-                    },
-                ),
-            );
+        api = register_jp_catalog_routes(api, resource, resource);
     }
     let api = api
         .fallback(|| async { AppError::NotFound })
@@ -217,24 +156,45 @@ fn assemble(
         .with_state(state)
 }
 
+fn register_jp_catalog_routes(
+    api: Router<SharedState>,
+    path_segment: &str,
+    resource: &'static str,
+) -> Router<SharedState> {
+    api.route(
+        &format!("/{{region}}/{path_segment}"),
+        get(
+            move |State(state): State<SharedState>, Path(region): Path<String>| async move {
+                handlers::jp_catalog_list(state, region, resource).await
+            },
+        ),
+    )
+    .route(
+        &format!("/{{region}}/{path_segment}/{{id}}"),
+        get(
+            move |State(state): State<SharedState>, Path((region, id)): Path<(String, String)>| async move {
+                handlers::jp_catalog_entry(state, region, resource, id).await
+            },
+        ),
+    )
+}
+
 async fn authorize(
     State(config): State<SharedState>,
     request: Request,
     next: Next,
 ) -> Result<Response, AppError> {
     if let Some(expected) = &config.config.api_key {
-        let key = request
+        let authorized = request
             .headers()
             .get("x-api-key")
-            .and_then(|h| h.to_str().ok());
-        let bearer = request
-            .headers()
-            .get("authorization")
-            .and_then(|h| h.to_str().ok())
-            .and_then(|h| h.strip_prefix("Bearer "));
-        if !key.is_some_and(|candidate| api_key_matches(expected, candidate))
-            && !bearer.is_some_and(|candidate| api_key_matches(expected, candidate))
-        {
+            .is_some_and(|h| api_key_matches(expected, h.as_bytes()))
+            || request
+                .headers()
+                .get("authorization")
+                .and_then(|h| h.as_bytes().strip_prefix(b"Bearer "))
+                .is_some_and(|candidate| api_key_matches(expected, candidate));
+        if !authorized {
             return Err(AppError::Unauthorized);
         }
     }
@@ -244,6 +204,6 @@ async fn authorize(
         .map_err(|_| AppError::ApiTimeout)
 }
 
-fn api_key_matches(expected: &str, candidate: &str) -> bool {
-    expected.as_bytes().ct_eq(candidate.as_bytes()).into()
+fn api_key_matches(expected: &str, candidate: &[u8]) -> bool {
+    expected.as_bytes().ct_eq(candidate).into()
 }

@@ -13,6 +13,8 @@ pub struct ArenaSeason {
     pub ranking_count_ends_at: DateTime<Utc>,
 }
 
+const JST: FixedOffset = FixedOffset::east_opt(9 * 3600).unwrap();
+
 impl ArenaSeason {
     pub fn from_master(value: &Value) -> Result<Self, AppError> {
         let id = value["_id"]
@@ -26,9 +28,7 @@ impl ArenaSeason {
             let local = NaiveDateTime::parse_from_str(raw, "%Y/%m/%d %H:%M:%S")
                 .or_else(|_| NaiveDateTime::parse_from_str(raw, "%Y/%m/%d %k:%M:%S"))
                 .map_err(|_| AppError::MasterDataUnavailable)?;
-            FixedOffset::east_opt(9 * 3600)
-                .unwrap()
-                .from_local_datetime(&local)
+            JST.from_local_datetime(&local)
                 .single()
                 .map(|time| time.with_timezone(&Utc))
                 .ok_or(AppError::MasterDataUnavailable)
@@ -52,16 +52,17 @@ impl ArenaSeason {
 }
 
 pub fn current_season(entries: &[Value], now: DateTime<Utc>) -> Result<ArenaSeason, AppError> {
-    let seasons = entries
-        .iter()
-        .map(ArenaSeason::from_master)
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut active = seasons.into_iter().filter(|season| season.is_active(now));
-    let season = active.next().ok_or(AppError::NotFound)?;
-    if active.next().is_some() {
-        return Err(AppError::MasterDataUnavailable);
+    let mut active = None;
+    for entry in entries {
+        let season = ArenaSeason::from_master(entry)?;
+        if season.is_active(now) {
+            if active.is_some() {
+                return Err(AppError::MasterDataUnavailable);
+            }
+            active = Some(season);
+        }
     }
-    Ok(season)
+    active.ok_or(AppError::NotFound)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

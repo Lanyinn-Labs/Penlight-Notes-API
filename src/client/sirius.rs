@@ -18,11 +18,13 @@ use std::{
 };
 use tokio::sync::Mutex;
 
+type TableCache = Arc<std::sync::Mutex<std::collections::HashMap<(String, String), Arc<Value>>>>;
+
 pub struct SiriusClient {
     pub core: Arc<GameClient>,
     settings: SiriusConfig,
     player_data: Mutex<Option<(Instant, Arc<Value>)>>,
-    table_cache: std::sync::Mutex<std::collections::HashMap<(String, String), Value>>,
+    table_cache: TableCache,
 }
 
 impl SiriusClient {
@@ -36,12 +38,14 @@ impl SiriusClient {
             core,
             settings,
             player_data: Mutex::new(None),
-            table_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
+            table_cache: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         })
     }
 
     pub async fn ready(&self) -> bool {
-        self.upstream_status(Duration::from_secs(300)).await["status"] == "available"
+        let observation = self.core.observation().await;
+        observation_status(&observation, chrono::Utc::now(), Duration::from_secs(300)).1
+            == "available"
     }
 
     pub async fn upstream_status(&self, ttl: Duration) -> Value {
@@ -154,15 +158,15 @@ impl SiriusClient {
         .map_err(|_| AppError::MasterDataUnavailable)?
     }
 
-    pub async fn master_records_at(
+    async fn master_entries_at(
         &self,
         manifest: &sirius_api_proxy::master_registry::PublishedManifest,
         table: &str,
-    ) -> Result<Value, AppError> {
+    ) -> Result<Arc<Value>, AppError> {
         let file = manifest
             .files
             .iter()
-            .find(|file| file.name == format!("{table}.json"))
+            .find(|file| file.name.strip_suffix(".json") == Some(table))
             .ok_or(AppError::NotFound)?;
         let root = self
             .core
@@ -172,13 +176,8 @@ impl SiriusClient {
         let snapshot = manifest.snapshot.clone();
         let hash = file.sha256.clone();
         let table_name = table.to_owned();
-        let cached = self
-            .table_cache
-            .lock()
-            .expect("table cache mutex poisoned")
-            .get(&(table_name.clone(), hash.clone()))
-            .cloned();
-        let entries = tokio::task::spawn_blocking(move || {
+        let table_cache = Arc::clone(&self.table_cache);
+        tokio::task::spawn_blocking(move || {
             let bytes = sirius_api_proxy::master_registry::table(
                 &root,
                 sirius_api_proxy::region::Region::Jp,
@@ -191,30 +190,43 @@ impl SiriusClient {
                 AppError::MasterDataUnavailable
             })?
             .bytes;
-            if let Some(entries) = cached {
-                return Ok((entries, false));
+            let key = (table_name, hash);
+            if let Some(entries) = table_cache
+                .lock()
+                .expect("table cache mutex poisoned")
+                .get(&key)
+                .cloned()
+            {
+                return Ok(entries);
             }
             let mut document: Value =
                 serde_json::from_slice(&bytes).map_err(|_| AppError::MasterDataUnavailable)?;
-            let entries = document
-                .as_object_mut()
-                .and_then(|map| map.remove("_allData"))
-                .filter(Value::is_array)
-                .ok_or(AppError::MasterDataUnavailable)?;
-            Ok((entries, true))
-        })
-        .await
-        .map_err(|_| AppError::MasterDataUnavailable)??;
-        let (entries, parsed_fresh) = entries;
-        if parsed_fresh {
-            let mut cache = self.table_cache.lock().expect("table cache mutex poisoned");
+            let entries = Arc::new(
+                document
+                    .as_object_mut()
+                    .and_then(|map| map.remove("_allData"))
+                    .filter(Value::is_array)
+                    .ok_or(AppError::MasterDataUnavailable)?,
+            );
+            let mut cache = table_cache.lock().expect("table cache mutex poisoned");
             if cache.len() >= 32 {
                 cache.clear();
             }
-            cache.insert((table.to_owned(), file.sha256.clone()), entries.clone());
-        }
+            cache.insert(key, Arc::clone(&entries));
+            Ok(entries)
+        })
+        .await
+        .map_err(|_| AppError::MasterDataUnavailable)?
+    }
+
+    pub async fn master_records_at(
+        &self,
+        manifest: &sirius_api_proxy::master_registry::PublishedManifest,
+        table: &str,
+    ) -> Result<Value, AppError> {
+        let entries = self.master_entries_at(manifest, table).await?;
         Ok(
-            json!({"region":"jp", "source":"master_snapshot", "master_version":manifest.version, "snapshot":manifest.snapshot, "resource_version":manifest.resource_version, "entries":entries}),
+            json!({"region":"jp", "source":"master_snapshot", "master_version":manifest.version, "snapshot":manifest.snapshot, "resource_version":manifest.resource_version, "entries":(*entries).clone()}),
         )
     }
 
@@ -244,8 +256,18 @@ impl SiriusClient {
         let id = crate::offline_master::parse_master_id(id)?;
         let spec = crate::offline_master::catalog_spec(resource).ok_or(AppError::NotFound)?;
         let manifest = self.master_manifest().await?;
-        let mut document = self.master_records_at(&manifest, spec.table).await?;
-        let entry = crate::offline_master::extract_catalog_entry(&mut document, id)?;
+        let entries = self.master_entries_at(&manifest, spec.table).await?;
+        let entry = entries
+            .as_array()
+            .ok_or(AppError::MasterDataUnavailable)?
+            .iter()
+            .find(|entry| {
+                entry["_id"].as_i64() == Some(id)
+                    || entry["_id"].as_str().and_then(|v| v.parse::<i64>().ok()) == Some(id)
+            })
+            .cloned()
+            .ok_or(AppError::NotFound)?;
+        let document = json!({"region":"jp", "source":"master_snapshot", "master_version":manifest.version, "snapshot":manifest.snapshot, "resource_version":manifest.resource_version});
         let texts = if spec.entry_needs_text(&entry) {
             Some(self.master_records_at(&manifest, "MasterText").await?)
         } else {
@@ -260,17 +282,29 @@ impl SiriusClient {
         let manifest = self.master_manifest().await.ok();
         let (ranks, cards, texts) = match &manifest {
             Some(manifest) => tokio::join!(
-                self.master_records_at(manifest, "MasterPlayerRank"),
-                self.master_records_at(manifest, "MasterMemberCard"),
-                self.master_records_at(manifest, "MasterText"),
+                self.master_entries_at(manifest, "MasterPlayerRank"),
+                self.master_entries_at(manifest, "MasterMemberCard"),
+                self.master_entries_at(manifest, "MasterText"),
             ),
             None => return super::profile::summarize(raw, None, None, None, None),
         };
+        let ranks = ranks.ok();
+        let cards = cards.ok();
+        let texts = texts.ok();
         super::profile::summarize(
             raw,
-            ranks.ok().as_ref(),
-            cards.ok().as_ref(),
-            texts.ok().as_ref(),
+            ranks
+                .as_deref()
+                .and_then(Value::as_array)
+                .map(Vec::as_slice),
+            cards
+                .as_deref()
+                .and_then(Value::as_array)
+                .map(Vec::as_slice),
+            texts
+                .as_deref()
+                .and_then(Value::as_array)
+                .map(Vec::as_slice),
             manifest.as_ref().map(|manifest| manifest.version.as_str()),
         )
     }
@@ -440,11 +474,11 @@ pub fn envelope(data: Value) -> Value {
     json!({"region":"jp", "source":"official_game_service", "protocol_implementation":"sirius_api_proxy", "data":data})
 }
 
-fn upstream_snapshot(
+fn observation_status(
     observation: &sirius_api_proxy::client::Observation,
     now: chrono::DateTime<chrono::Utc>,
     ttl: Duration,
-) -> Value {
+) -> (Option<u64>, &'static str) {
     let age_ms = observation
         .observed_at
         .map(|at| (now - at).num_milliseconds().max(0) as u64);
@@ -454,6 +488,15 @@ fn upstream_snapshot(
         _ if observation.grpc_status == Some(0) && !observation.maintenance => "available",
         _ => "unavailable",
     };
+    (age_ms, status)
+}
+
+fn upstream_snapshot(
+    observation: &sirius_api_proxy::client::Observation,
+    now: chrono::DateTime<chrono::Utc>,
+    ttl: Duration,
+) -> Value {
+    let (age_ms, status) = observation_status(observation, now, ttl);
     json!({"configured":true, "status":status, "last_observed_at":observation.observed_at,
         "age_ms":age_ms, "grpc_status":observation.grpc_status,
         "application_code":observation.application_code, "maintenance":observation.maintenance})

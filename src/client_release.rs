@@ -24,8 +24,8 @@ impl ClientRelease {
     pub fn load() -> Result<Self, String> {
         match std::env::var("PENLIGHT_CLIENT_CONFIG") {
             Ok(path) if !path.trim().is_empty() => Self::read(std::path::Path::new(&path)),
-            _ => match std::fs::metadata("data/jp-client.json") {
-                Ok(_) => Self::read(std::path::Path::new("data/jp-client.json")),
+            _ => match std::fs::File::open("data/jp-client.json") {
+                Ok(file) => Self::read_file(file),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::bundled(),
                 Err(_) => Err("cannot read JP client configuration".into()),
             },
@@ -33,8 +33,12 @@ impl ClientRelease {
     }
 
     pub fn read(path: &std::path::Path) -> Result<Self, String> {
-        use std::io::Read;
         let file = std::fs::File::open(path).map_err(|_| "cannot read JP client configuration")?;
+        Self::read_file(file)
+    }
+
+    fn read_file(file: std::fs::File) -> Result<Self, String> {
+        use std::io::Read;
         let mut document = String::new();
         file.take(65537)
             .read_to_string(&mut document)
