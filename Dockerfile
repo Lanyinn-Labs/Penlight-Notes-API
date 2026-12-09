@@ -3,9 +3,14 @@ FROM rust:1.97-alpine AS builder
 WORKDIR /app
 RUN apk add --no-cache gcc musl-dev cmake perl
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates ./crates
+RUN mkdir -p src && \
+    touch src/lib.rs && \
+    printf 'fn main() {}\n' > src/main.rs && \
+    cargo build --release --locked && \
+    rm -rf src target/release/penlight-notes-api target/release/libpenlight_notes_api* target/release/deps/penlight_notes_api* target/release/deps/libpenlight_notes_api*
 COPY src ./src
 COPY data ./data
-COPY crates ./crates
 RUN cargo build --release --locked
 
 FROM alpine:3.21

@@ -20,7 +20,6 @@ def main():
         [sys.executable, "scripts/check_upstream.py"],
         [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"],
         [cargo, "fmt", "--check"],
-        [cargo, "check", *options, "--all-targets"],
         [cargo, "clippy", *options, "--all-targets", "--", "-D", "warnings"],
         [cargo, "test", *options],
         ["git", "diff", "--check"],
