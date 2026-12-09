@@ -1225,21 +1225,6 @@ impl GameClient {
                     return Ok(json!({ "playerId": auth.player_id }));
                 }
                 account_attempted = authenticated(route);
-                if route == PLAYER_DATA && !global {
-                    // The identity check reports its own application code, so a version signal
-                    // on it does not count against the account.
-                    let (checked, code) = self
-                        .execute_once(&protocol, WHOAMI, json!({}), auth.as_ref(), deadline)
-                        .await;
-                    if let Err(error) = checked {
-                        let failed = Err(error);
-                        if let Some(lease) = &lease {
-                            self.report_lease(lease, &failed, code.as_deref());
-                        }
-                        account_attempted = false;
-                        return failed;
-                    }
-                }
                 let (response, code) = if authenticated(route) {
                     // Authenticated reads are never replayed.
                     let (response, code) = self

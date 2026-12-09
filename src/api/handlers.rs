@@ -200,9 +200,9 @@ pub async fn account(
     Path(region): Path<String>,
 ) -> Result<Json<Value>, AppError> {
     let data = private_online(&state, Region::parse(&region)?)?
-        .whoami()
+        .account_data()
         .await?;
-    if !data["playerId"].as_str().is_some_and(|id| !id.is_empty()) {
+    if !data["playerData"].is_object() {
         return Err(AppError::UpstreamInvalidResponse);
     }
     Ok(Json(envelope(json!({"authenticated":true}))))
