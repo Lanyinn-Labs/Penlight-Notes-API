@@ -4,6 +4,13 @@
 
 暂无未发布变更。
 
+## 0.4.1 — 2026-12-09
+
+- 日服客户端版本更新至 1.2.0，并精简账号检查逻辑。
+- 为内部 `crates/sirius-api-proxy` 拆分 `server` 特性，主服务默认关闭未使用的服务端依赖（`sqlx`、`redis`、`axum-server`、压缩库等），依赖树减少 84 个 Crate，并启用并行 ThinLTO 加快发布构建。
+- 全面优化服务端热路径与防御性开销：API 响应改为强类型直接序列化与 `Arc<Value>` 零深拷贝共享；离线 Master 表结构改为 `OnceLock` O(1) 索引与轻量文本解析；榜线校验与缓存命中改为栈位掩码和单次遍历；精简竞技场/活动流式查询、Sirius 表缓存、配置读取与账号导出路径。
+- 重构 GitHub Actions 与 Docker 构建流程：消除 `docker.yml` 重复触发 CI、增加 Dockerfile 依赖预编译缓存层、复用已通过冒烟测试的本地镜像直接推送，并拆分 Linux / Windows CI 检查。
+
 ## 0.4.0 — 2026-11-01
 
 - 将底层协议代理库 `sirius-api-proxy` 从只读 `vendor` 结构迁移为内部维护与二次开发子包（`crates/sirius-api-proxy`），保留 Haruki Dev Team 及 Sirius Project 的原始 MIT 开源许可与归属声明，解除静态文件哈希锁定。
