@@ -474,6 +474,7 @@ pub fn history_page(
 }
 
 /// Traverse only the chain pinned by CURRENT; never include uncommitted directories.
+#[cfg(feature = "server")]
 pub(crate) fn committed_history(root: &Path, scope: Scope) -> Result<History, MasterError> {
     let history = history_page_inner(root, scope, 10_000, None)?;
     if history.has_more {

@@ -1,15 +1,14 @@
 //! Managed Git publication over verified immutable Master snapshots.
+#[cfg(feature = "server")]
 use crate::{
     git_process,
     master_registry::{self, PublishedManifest, Scope},
 };
+#[cfg(feature = "server")]
 use serde::Serialize;
-use std::{
-    ffi::OsString,
-    fs,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+#[cfg(feature = "server")]
+use std::{ffi::OsString, fs, path::Path, time::Duration};
+use std::path::PathBuf;
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("invalid or unowned Master Git repository")]
@@ -47,9 +46,11 @@ pub enum Layout {
 }
 pub const DEFAULT_BRANCH: &str = "master-data";
 pub const DEFAULT_TIMEOUT_SECONDS: u64 = 120;
+#[cfg(feature = "server")]
 const TIMEOUT_SECONDS: std::ops::RangeInclusive<u64> = 10..=600;
 /// Publication layout, target branch (`refs/heads/<branch>` locally and remotely) and time
 /// budget.
+#[cfg(feature = "server")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
     pub layout: Layout,
@@ -58,6 +59,7 @@ pub struct Options {
     /// local preparation (10..=600).
     pub timeout_seconds: u64,
 }
+#[cfg(feature = "server")]
 impl Default for Options {
     fn default() -> Self {
         Self {
@@ -67,6 +69,7 @@ impl Default for Options {
         }
     }
 }
+#[cfg(feature = "server")]
 impl Options {
     pub fn validate(&self) -> Result<(), Error> {
         if !valid_branch(&self.branch) {
@@ -106,6 +109,7 @@ impl Options {
 }
 /// A conservative subset of Git branch names: slash-separated components of ASCII letters,
 /// digits, `.`, `_` and `-`, none empty, starting with `.`/`-` or ending with `.`/`.lock`.
+#[cfg(feature = "server")]
 pub fn valid_branch(branch: &str) -> bool {
     !branch.is_empty()
         && branch.len() <= 128
@@ -124,6 +128,7 @@ pub fn valid_branch(branch: &str) -> bool {
 /// Re-indent JSON with two spaces and a trailing newline, changing insignificant whitespace
 /// only. Tokens (key order, duplicate keys, number spellings, string escapes) are copied from
 /// the original bytes. Input must already be valid JSON; unbalanced input returns `None`.
+#[cfg(feature = "server")]
 pub fn reindent(input: &[u8]) -> Option<Vec<u8>> {
     fn newline(out: &mut Vec<u8>, depth: usize) {
         out.push(b'\n');
@@ -194,8 +199,10 @@ pub fn reindent(input: &[u8]) -> Option<Vec<u8>> {
 }
 /// Trailer linking a new commit to its scoped content identity. Informational only: written
 /// on newly created commits and never read back by Sirius.
+#[cfg(feature = "server")]
 const CONTENT_TRAILER: &str = "Sirius-Content-SHA256";
 /// Root `version.json` of the indented layout.
+#[cfg(feature = "server")]
 pub fn version_document(data_version: &str, asset_version: &str) -> Vec<u8> {
     format!(
         "{{\n  \"dataVersion\": {},\n  \"assetVersion\": {}\n}}\n",
@@ -204,6 +211,7 @@ pub fn version_document(data_version: &str, asset_version: &str) -> Vec<u8> {
     )
     .into_bytes()
 }
+#[cfg(feature = "server")]
 #[derive(Clone, Serialize)]
 pub struct Receipt {
     pub commit: String,
@@ -248,6 +256,7 @@ pub struct CommitPolicy {
     pub committer: Option<Identity>,
     pub signing: Option<Signing>,
 }
+#[cfg(feature = "server")]
 impl CommitPolicy {
     pub fn validate(&self) -> Result<(), Error> {
         for identity in [
@@ -328,12 +337,14 @@ impl CommitPolicy {
     }
 }
 /// An owned, locked state directory; the lock is held until this value is dropped.
+#[cfg(feature = "server")]
 struct Owned {
     _owner: crate::file_lock::Exclusive,
     directory: PathBuf,
     reference: String,
     policy: CommitPolicy,
 }
+#[cfg(feature = "server")]
 struct Prepared {
     owned: Owned,
     staging: tempfile::TempDir,
@@ -343,6 +354,7 @@ struct Prepared {
 /// Windows canonical paths use the `\\?\` verbatim form, which Git for Windows rejects
 /// (`cannot mkdir ...: Invalid argument`). Convert drive and UNC forms back to ordinary
 /// absolute paths; other platforms and other verbatim forms are returned unchanged.
+#[cfg(feature = "server")]
 fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
     let Some(text) = path.to_str() else {
         return path;
@@ -355,7 +367,7 @@ fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
         _ => path,
     }
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "server"))]
 #[test]
 fn verbatim_windows_paths_become_plain_absolute_paths() {
     for (input, expected) in [
@@ -370,6 +382,7 @@ fn verbatim_windows_paths_become_plain_absolute_paths() {
         );
     }
 }
+#[cfg(feature = "server")]
 fn write_marker(
     directory: &Path,
     marker: &Path,
@@ -384,6 +397,7 @@ fn write_marker(
     Ok(())
 }
 /// Ownership, lock and marker checks shared by publication and adoption.
+#[cfg(feature = "server")]
 fn own(destination: &Path, scope: &Scope, options: &Options) -> Result<Owned, Error> {
     if let Ok(meta) = fs::symlink_metadata(destination) {
         if !meta.is_dir() || meta.file_type().is_symlink() {
@@ -450,6 +464,7 @@ fn own(destination: &Path, scope: &Scope, options: &Options) -> Result<Owned, Er
         policy: CommitPolicy::default(),
     })
 }
+#[cfg(feature = "server")]
 fn prepare(
     source: &Path,
     destination: &Path,
@@ -537,6 +552,7 @@ fn prepare(
         names,
     })
 }
+#[cfg(feature = "server")]
 fn oid(bytes: Vec<u8>) -> Result<String, Error> {
     let value = String::from_utf8(bytes)
         .map_err(|_| Error::Git)?
@@ -547,6 +563,7 @@ fn oid(bytes: Vec<u8>) -> Result<String, Error> {
     }
     Ok(value)
 }
+#[cfg(feature = "server")]
 async fn command(
     owned: &Owned,
     args: Vec<OsString>,
@@ -555,6 +572,7 @@ async fn command(
 ) -> Result<Vec<u8>, Error> {
     command_limited(owned, args, input, deadline, 1024 * 1024).await
 }
+#[cfg(feature = "server")]
 async fn command_limited(
     owned: &Owned,
     args: Vec<OsString>,
@@ -592,9 +610,11 @@ async fn command_limited(
     .map_err(|_| Error::Git)
 }
 /// Publish a local bare Git commit only; a receipt is not a remote push acknowledgement.
+#[cfg(feature = "server")]
 pub async fn commit(source: &Path, destination: &Path, scope: Scope) -> Result<Receipt, Error> {
     commit_with_policy(source, destination, scope, &CommitPolicy::default()).await
 }
+#[cfg(feature = "server")]
 pub async fn publish(
     source: &Path,
     destination: &Path,
@@ -603,6 +623,7 @@ pub async fn publish(
 ) -> Result<Receipt, Error> {
     publish_with_policy(source, destination, scope, remote, &CommitPolicy::default()).await
 }
+#[cfg(feature = "server")]
 pub async fn commit_with_policy(
     source: &Path,
     destination: &Path,
@@ -611,6 +632,7 @@ pub async fn commit_with_policy(
 ) -> Result<Receipt, Error> {
     commit_with_options(source, destination, scope, policy, &Options::default()).await
 }
+#[cfg(feature = "server")]
 pub async fn commit_with_options(
     source: &Path,
     destination: &Path,
@@ -620,6 +642,7 @@ pub async fn commit_with_options(
 ) -> Result<Receipt, Error> {
     commit_internal(source, destination, scope, None, policy, options).await
 }
+#[cfg(feature = "server")]
 pub async fn publish_with_policy(
     source: &Path,
     destination: &Path,
@@ -637,6 +660,7 @@ pub async fn publish_with_policy(
     )
     .await
 }
+#[cfg(feature = "server")]
 pub async fn publish_with_options(
     source: &Path,
     destination: &Path,
@@ -648,6 +672,7 @@ pub async fn publish_with_options(
     remote.validate()?;
     commit_internal(source, destination, scope, Some(remote), policy, options).await
 }
+#[cfg(feature = "server")]
 async fn commit_internal(
     source: &Path,
     destination: &Path,
@@ -763,6 +788,7 @@ async fn commit_internal(
     .await
 }
 /// Create the bare repository if needed and return the local branch commit.
+#[cfg(feature = "server")]
 async fn initialize(
     owned: &Owned,
     deadline: tokio::time::Instant,
@@ -809,6 +835,7 @@ async fn initialize(
     }
 }
 /// Compare-and-swap the local branch; a missing branch is expected as the zero oid.
+#[cfg(feature = "server")]
 async fn advance(
     owned: &Owned,
     new: &str,
@@ -841,6 +868,7 @@ pub struct Remote {
     #[serde(default)]
     pub allow_file: bool,
 }
+#[cfg(feature = "server")]
 impl Remote {
     pub fn validate(&self) -> Result<(), Error> {
         let url = url::Url::parse(&self.url).map_err(|_| Error::RemoteConfig)?;
@@ -948,6 +976,7 @@ impl Remote {
         self.options()
     }
 }
+#[cfg(feature = "server")]
 async fn network(
     owned: &Owned,
     remote: &Remote,
@@ -958,6 +987,7 @@ async fn network(
     options.extend(args);
     command(owned, options, &[], deadline).await
 }
+#[cfg(feature = "server")]
 async fn remote_head(
     owned: &Owned,
     remote: &Remote,
@@ -989,6 +1019,7 @@ async fn remote_head(
     }
     Ok(Some(oid(hash.as_bytes().to_vec())?))
 }
+#[cfg(feature = "server")]
 async fn check_remote(
     owned: &Owned,
     remote: &Remote,
@@ -1019,6 +1050,7 @@ async fn check_remote(
     Ok(())
 }
 /// Fetch the remote branch into `refs/sirius/remote-check` and require it to be `head`.
+#[cfg(feature = "server")]
 async fn fetch_remote_check(
     owned: &Owned,
     remote: &Remote,
@@ -1050,6 +1082,7 @@ async fn fetch_remote_check(
     }
     Ok(())
 }
+#[cfg(feature = "server")]
 async fn finish(
     owned: &Owned,
     remote: Option<&Remote>,
@@ -1077,6 +1110,7 @@ async fn finish(
     Ok(receipt)
 }
 /// Outcome of [`adopt`]: commit ids and a Master version only, never a path or URL.
+#[cfg(feature = "server")]
 #[derive(Clone, Serialize)]
 pub struct Adoption {
     /// Local branch commit after the call.
@@ -1088,9 +1122,12 @@ pub struct Adoption {
     pub version: Option<String>,
 }
 /// First-parent commits inspected for a Sirius publication before refusing.
+#[cfg(feature = "server")]
 const ADOPT_DEPTH: usize = 64;
 /// The manifest table limit plus one metadata file.
+#[cfg(feature = "server")]
 const ADOPT_TREE_ENTRIES: usize = 4096 + 1;
+#[cfg(feature = "server")]
 fn is_oid(value: &str) -> bool {
     value.len() == 40
         && value
@@ -1103,9 +1140,11 @@ fn is_oid(value: &str) -> bool {
 /// `Sirius Master` commit within [`ADOPT_DEPTH`] first-parent commits is a publication of
 /// this scope in the configured layout. Never pushes, never reads a Master directory and
 /// never rewrites a commit; the next publication fast-forwards from the adopted head.
+#[cfg(feature = "server")]
 pub async fn adopt(destination: &Path, scope: Scope, remote: &Remote) -> Result<Adoption, Error> {
     adopt_with_options(destination, scope, remote, &Options::default()).await
 }
+#[cfg(feature = "server")]
 pub async fn adopt_with_options(
     destination: &Path,
     scope: Scope,
@@ -1159,6 +1198,7 @@ pub async fn adopt_with_options(
         version: Some(version),
     })
 }
+#[cfg(feature = "server")]
 async fn ancestor(owned: &Owned, older: &str, newer: &str, deadline: tokio::time::Instant) -> bool {
     command(
         owned,
@@ -1177,6 +1217,7 @@ async fn ancestor(owned: &Owned, older: &str, newer: &str, deadline: tokio::time
 /// Find the newest `Sirius Master <region> <version>` first-parent commit of `head` and
 /// require its tree to be exactly a publication of `scope` in `layout`. Older commits are
 /// never consulted once a Sirius subject is found.
+#[cfg(feature = "server")]
 async fn recognize(
     owned: &Owned,
     scope: &Scope,
@@ -1326,7 +1367,7 @@ async fn recognize(
     }
     Ok((commit, version.to_owned()))
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "server"))]
 pub(crate) async fn advance_for_test(
     destination: &Path,
     scope: Scope,

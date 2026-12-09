@@ -1,14 +1,17 @@
 //! Optional transactional PostgreSQL mirror of verified, generic Master documents.
+#[cfg(feature = "server")]
 use crate::master_registry::{self as registry, PublishedManifest, Scope};
+#[cfg(not(feature = "server"))]
+use crate::master_registry::Scope;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "server")]
 use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions, PgSslMode},
     ConnectOptions, PgPool, Row,
 };
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::path::PathBuf;
+#[cfg(feature = "server")]
+use std::{path::Path, time::Duration};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -69,6 +72,7 @@ fn read_connections() -> u32 {
     4
 }
 /// Waiting for a pooled/new read connection fails fast; the read deadline still bounds the whole read.
+#[cfg(feature = "server")]
 const READ_ACQUIRE_LIMIT: Duration = Duration::from_secs(5);
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -85,7 +89,19 @@ pub struct Receipt {
     pub bytes: u64,
     pub changed: bool,
 }
-impl Config {
+#[cfg(feature = "server")]
+pub use runtime::{
+    migrate_history, publish, verify_current, HistoryEntry, HistoryPage, MigrationReceipt, Reader,
+};
+#[cfg(all(test, feature = "server"))]
+pub(crate) use runtime::{
+    ambient_libpq_configuration, history_entry, migration_plan_digest, HistoryRow,
+};
+#[cfg(feature = "server")]
+mod runtime {
+    use super::*;
+
+    impl Config {
     pub fn validate(&self) -> Result<(), Error> {
         let text = |s: &str| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control);
         if !text(&self.host)
@@ -824,4 +840,5 @@ impl Reader {
             Ok(HistoryPage{entries,next_before})
         }).await.map_err(|_| Error::Timeout)?
     }
+}
 }

@@ -4,6 +4,7 @@
 //! internal, peer and asset-dispatch admin routes always answer identity. Request bodies are
 //! never decoded. This is a server-side encoder only: outbound reqwest clients keep their
 //! features, so SDK, CDN and peer requests still carry no `Accept-Encoding`.
+#[cfg(feature = "server")]
 use axum::{
     http::{
         header::{CONTENT_ENCODING, CONTENT_TYPE, ETAG, VARY},
@@ -13,6 +14,7 @@ use axum::{
     Router,
 };
 use serde::Deserialize;
+#[cfg(feature = "server")]
 use tower_http::compression::{
     predicate::{Predicate, SizeAbove},
     CompressionLayer, CompressionLevel,
@@ -26,10 +28,12 @@ pub struct Config {
 }
 
 /// Smaller bodies gain little and still cost a codec setup.
+#[cfg(feature = "server")]
 const MIN_BYTES: u16 = 1024;
 
 /// Wraps `router` when compression is enabled; otherwise returns it unchanged, so a disabled
 /// deployment adds no layer and no header.
+#[cfg(feature = "server")]
 pub(crate) fn wrap<S: Clone + Send + Sync + 'static>(
     router: Router<S>,
     config: Option<&Config>,
@@ -49,6 +53,7 @@ pub(crate) fn wrap<S: Clone + Send + Sync + 'static>(
         .layer(axum::middleware::map_response(representation))
 }
 
+#[cfg(feature = "server")]
 fn json(headers: &HeaderMap) -> bool {
     headers
         .get(CONTENT_TYPE)
@@ -58,6 +63,7 @@ fn json(headers: &HeaderMap) -> bool {
 
 /// Only authenticated 200 JSON bodies: error bodies, 304s and bundles (`application/x-tar`,
 /// exact Content-Length) stay identity, and unauthenticated requests never cost encoder work.
+#[cfg(feature = "server")]
 fn eligible(
     status: StatusCode,
     _: axum::http::Version,
@@ -71,6 +77,7 @@ fn eligible(
 /// content-codings. The If-None-Match comparisons already strip `W/`, so revalidation still
 /// answers 304, whose empty body keeps the strong tag. Every negotiable status (200/304 JSON)
 /// carries `Vary: Accept-Encoding`, including identity bodies below the size threshold.
+#[cfg(feature = "server")]
 async fn representation(mut response: Response) -> Response {
     let headers = response.headers_mut();
     if headers.contains_key(CONTENT_ENCODING) {

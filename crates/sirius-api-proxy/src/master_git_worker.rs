@@ -1,11 +1,13 @@
 //! Configured local/remote Master Git publication independent of snapshot installation.
-use crate::{
-    client::GameClient, config::Config as GameConfig, error::AppError, master_git,
-    master_registry::Scope,
-};
+#[cfg(feature = "server")]
+use crate::{client::GameClient, config::Config as GameConfig, error::AppError, master_registry::Scope};
+use crate::master_git;
 use serde::Deserialize;
+#[cfg(feature = "server")]
 use serde_json::json;
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::path::PathBuf;
+#[cfg(feature = "server")]
+use std::{sync::Arc, time::Duration};
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -34,6 +36,7 @@ fn branch() -> String {
 fn timeout() -> u64 {
     master_git::DEFAULT_TIMEOUT_SECONDS
 }
+#[cfg(feature = "server")]
 impl Config {
     pub fn options(&self) -> master_git::Options {
         master_git::Options {
@@ -73,6 +76,7 @@ impl Config {
         Ok(())
     }
 }
+#[cfg(feature = "server")]
 pub(crate) fn credential_parts(value: &str) -> Result<Vec<String>, AppError> {
     let bad = || AppError::Config("invalid Master Git authorization");
     let mut parts = vec![value.to_owned()];
@@ -97,6 +101,7 @@ pub(crate) fn credential_parts(value: &str) -> Result<Vec<String>, AppError> {
     Ok(parts)
 }
 /// Compare underlying Bearer/Basic material too, not just the full header string.
+#[cfg(feature = "server")]
 pub(crate) fn validate_tokens(configs: &[&GameConfig]) -> Result<(), AppError> {
     let mut protected = crate::master_notify::protected_tokens(configs);
     for c in configs {
@@ -127,6 +132,7 @@ pub(crate) fn validate_tokens(configs: &[&GameConfig]) -> Result<(), AppError> {
     }
     Ok(())
 }
+#[cfg(feature = "server")]
 pub struct Worker {
     config: Config,
     source: PathBuf,
@@ -134,6 +140,7 @@ pub struct Worker {
     game: Arc<GameClient>,
     last_success: Option<master_git::Receipt>,
 }
+#[cfg(feature = "server")]
 impl Worker {
     pub fn new(config: &GameConfig, game: Arc<GameClient>) -> Result<Self, AppError> {
         config.validate()?;

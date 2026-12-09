@@ -1,17 +1,22 @@
 //! Optional HTTPS for the local service listener; unrelated to outbound game TLS.
+#[cfg(feature = "server")]
 use axum::Router;
+#[cfg(feature = "server")]
 use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
+#[cfg(feature = "server")]
 use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 use serde::Deserialize;
+#[cfg(feature = "server")]
 use std::{
     fs,
     future::Future,
     io::{self, Read},
     net::SocketAddr,
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
     time::Duration,
 };
+use std::path::PathBuf;
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,6 +29,7 @@ pub struct TlsConfig {
 fn handshake_timeout() -> u64 {
     10_000
 }
+#[cfg(feature = "server")]
 impl TlsConfig {
     pub fn validate(&self) -> io::Result<()> {
         if self.certificate_file.as_os_str().is_empty()
@@ -60,17 +66,20 @@ impl TlsConfig {
         })
     }
 }
+#[cfg(feature = "server")]
 #[derive(Clone)]
 pub struct LoadedTls {
     config: RustlsConfig,
     handshake_timeout: Duration,
 }
+#[cfg(feature = "server")]
 fn invalid_tls() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
         "invalid TLS certificate, private key or listener configuration",
     )
 }
+#[cfg(feature = "server")]
 fn read_pem(path: &Path, private: bool) -> io::Result<Vec<u8>> {
     let file = fs::File::open(path).map_err(|_| invalid_tls())?;
     let meta = file.metadata().map_err(|_| invalid_tls())?;
@@ -97,6 +106,7 @@ fn read_pem(path: &Path, private: bool) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 /// The caller validates/loads TLS before binding and before starting background work.
+#[cfg(feature = "server")]
 pub async fn serve(
     listener: tokio::net::TcpListener,
     router: Router,

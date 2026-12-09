@@ -1,4 +1,5 @@
 //! Bounded access logging and explicit trusted-hop resolution. Never logs raw URLs.
+#[cfg(feature = "server")]
 use axum::{
     extract::{ConnectInfo, MatchedPath, Request, State},
     http::{HeaderMap, HeaderName},
@@ -6,15 +7,20 @@ use axum::{
     response::Response,
     Router,
 };
+#[cfg(feature = "server")]
 use ipnet::IpNet;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+#[cfg(feature = "server")]
+use serde::Serialize;
+use std::path::PathBuf;
+#[cfg(feature = "server")]
 use std::{
     io::{self, Write},
     net::{IpAddr, SocketAddr},
-    path::PathBuf,
     sync::Arc,
     time::Instant,
 };
+#[cfg(feature = "server")]
 use tracing_appender::non_blocking::{NonBlocking, NonBlockingBuilder, WorkerGuard};
 
 #[derive(Clone, Default, Deserialize)]
@@ -79,7 +85,13 @@ impl Default for Config {
         }
     }
 }
-impl Config {
+#[cfg(feature = "server")]
+pub use runtime::{AccessLog, ClientIp, RequestId};
+#[cfg(feature = "server")]
+mod runtime {
+    use super::*;
+
+    impl Config {
     pub fn validate(&self) -> io::Result<()> {
         self.trust()?;
         if !(1..=65536).contains(&self.queue_capacity) {
@@ -329,4 +341,5 @@ impl Output {
             }
         })
     }
+}
 }

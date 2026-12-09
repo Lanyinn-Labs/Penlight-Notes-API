@@ -1,10 +1,12 @@
 //! Versioned, local-only peer reads. No generic RPC, credentials or forwarding hops.
+#[cfg(feature = "server")]
+use crate::client::GameClient;
 use crate::{
-    client::GameClient,
     error::AppError,
     region::{Platform, Region},
     routes,
 };
+#[cfg(feature = "server")]
 use axum::{
     extract::{DefaultBodyLimit, State},
     http::StatusCode,
@@ -14,6 +16,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+#[cfg(feature = "server")]
 use std::sync::Arc;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -187,6 +190,7 @@ impl From<AppError> for Failure {
 /// No layer that can answer a `peer_transport::PRE_DISPATCH_STATUSES` status after the handler
 /// starts (timeout, compression, admission, panic catching) may wrap this router: 1.3.0 callers
 /// fail authenticated reads over on those statuses.
+#[cfg(feature = "server")]
 pub fn router(client: Arc<GameClient>, prefix: &str, token: String) -> Router {
     Router::new()
         .nest(
@@ -204,6 +208,7 @@ pub fn router(client: Arc<GameClient>, prefix: &str, token: String) -> Router {
 /// HTTP errors are returned only before `call_peer`. Once it is invoked, every outcome must be
 /// HTTP 200 with a typed `Failure`, because callers treat `PRE_DISPATCH_STATUSES` from this
 /// route as proof of non-execution.
+#[cfg(feature = "server")]
 async fn query(
     State(client): State<Arc<GameClient>>,
     Json(request): Json<Request>,

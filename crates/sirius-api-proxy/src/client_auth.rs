@@ -5,13 +5,17 @@
 //! original, a configured deployment never falls back to open access: the static API bearer
 //! keeps working, and a user token that cannot be verified is rejected. Positive decisions are
 //! cached in process for a bounded time, keyed by a credential digest rather than its value.
+#[cfg(feature = "server")]
 use crate::error::AppError;
 use serde::Deserialize;
+#[cfg(feature = "server")]
 use sha2::{Digest, Sha256};
+#[cfg(feature = "server")]
 use sqlx::{postgres::PgPoolOptions, PgPool};
+use std::path::PathBuf;
+#[cfg(feature = "server")]
 use std::{
     collections::HashMap,
-    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -61,7 +65,15 @@ fn timeout() -> u64 {
 fn connections() -> u32 {
     4
 }
-fn invalid() -> AppError {
+#[cfg(feature = "server")]
+pub use runtime::Authenticator;
+#[cfg(all(test, feature = "server"))]
+pub(crate) use runtime::{hmac_sha256, verify, Claims};
+#[cfg(feature = "server")]
+mod runtime {
+    use super::*;
+
+    fn invalid() -> AppError {
     AppError::Config("invalid client authorization configuration")
 }
 impl Config {
@@ -295,4 +307,5 @@ pub(crate) fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
 }
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
 }

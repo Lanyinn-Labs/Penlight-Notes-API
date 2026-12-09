@@ -9,19 +9,43 @@ readme = "README.md"
 license = "MIT"
 publish = false
 
+[[bin]]
+name = "sirius-api-proxy"
+path = "src/main.rs"
+required-features = ["server"]
+
+[features]
+default = ["server"]
+server = [
+    "dep:axum-server",
+    "dep:ipnet",
+    "dep:libc",
+    "dep:redis",
+    "dep:sqlx",
+    "dep:tar",
+    "dep:tokio-util",
+    "dep:tower-http",
+    "dep:tracing-appender",
+    "dep:tracing-subscriber",
+    "dep:windows-sys",
+    "dep:yaml_serde",
+    "tokio/process",
+    "tokio/signal",
+]
+
 [dependencies]
-tar = { version = "0.4.46", default-features = false }
-tokio-util = { version = "0.7", features = ["io"] }
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "json"] }
+tar = { version = "0.4.46", default-features = false, optional = true }
+tokio-util = { version = "0.7", features = ["io"], optional = true }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "json"], optional = true }
 base64 = "0.22"
-tracing-appender = "0.2"
-ipnet = "2"
-axum-server = { version = "0.8", default-features = false, features = ["tls-rustls-no-provider"] }
+tracing-appender = { version = "0.2", optional = true }
+ipnet = { version = "2", optional = true }
+axum-server = { version = "0.8", default-features = false, features = ["tls-rustls-no-provider"], optional = true }
 axum = "0.8"
 bytes = "1"
 httparse = "1"
 tower-service = "0.3"
-chrono = { version = "0.4", features = ["serde"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http2"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http2", "tokio"] }
@@ -35,11 +59,11 @@ protox = "0.9"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-yaml_serde = "0.10"
+yaml_serde = { version = "0.10", optional = true }
 thiserror = "2"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
 uuid = { version = "1", features = ["v4"] }
 url = "2"
 sha2 = "0.10"
@@ -48,8 +72,8 @@ flate2 = "1"
 tempfile = "3"
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 # Server-side response encoders only; reqwest features stay unchanged (no Accept-Encoding).
-tower-http = { version = "0.6", default-features = false, features = ["compression-gzip", "compression-zstd"] }
-redis = { version = "1.7", default-features = false, features = ["tokio-rustls-comp", "tls-rustls-webpki-roots", "connection-manager"] }
+tower-http = { version = "0.6", default-features = false, features = ["compression-gzip", "compression-zstd"], optional = true }
+redis = { version = "1.7", default-features = false, features = ["tokio-rustls-comp", "tls-rustls-webpki-roots", "connection-manager"], optional = true }
 
 [build-dependencies]
 prost = "0.14"
@@ -78,7 +102,7 @@ codegen-units = 1
 strip = true
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc = { version = "0.2", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"], optional = true }

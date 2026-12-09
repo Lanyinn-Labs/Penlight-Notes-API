@@ -5,8 +5,10 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
+#[cfg(feature = "server")]
+use std::time::Duration;
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
@@ -129,9 +131,11 @@ pub struct Cache {
     fills: Vec<std::sync::Arc<tokio::sync::Mutex<()>>>,
     refreshes: Vec<std::sync::Arc<tokio::sync::Mutex<()>>>,
     memory: Mutex<Memory>,
+    #[cfg(feature = "server")]
     redis: Option<redis::aio::ConnectionManager>,
 }
 /// Keys per pipelined Redis read in [`Cache::get_any_with_state`].
+#[cfg(feature = "server")]
 const ANY_CHUNK: usize = 4;
 /// A stored entry that is still retained; `limit` rejects values longer than the read bound.
 fn decode(bytes: &[u8], limit: Option<usize>) -> Option<Cached> {
@@ -155,6 +159,7 @@ fn now_ms() -> u64 {
 impl Cache {
     pub fn new(config: Config) -> Result<Self, AppError> {
         config.validate()?;
+        #[cfg(feature = "server")]
         let redis = if let Config::Redis {
             url_env,
             operation_timeout_ms,
@@ -187,6 +192,12 @@ impl Cache {
         } else {
             None
         };
+        #[cfg(not(feature = "server"))]
+        if matches!(&config, Config::Redis { .. }) {
+            return Err(AppError::Config(
+                "Redis response cache requires the server feature",
+            ));
+        }
         Ok(Self {
             config,
             fills: (0..64)
@@ -196,6 +207,7 @@ impl Cache {
                 .map(|_| std::sync::Arc::new(tokio::sync::Mutex::new(())))
                 .collect(),
             memory: Mutex::new(Memory::default()),
+            #[cfg(feature = "server")]
             redis,
         })
     }
@@ -282,6 +294,7 @@ impl Cache {
                 }
                 cached
             }
+            #[cfg(feature = "server")]
             Config::Redis {
                 namespace,
                 max_entry_bytes,
@@ -303,48 +316,51 @@ impl Cache {
                 .ok()?;
                 decode(&bytes, Some(*max_entry_bytes))
             }
+            #[cfg(not(feature = "server"))]
+            Config::Redis { .. } => None,
         }
     }
     /// The first retained entry (fresh or stale) among `keys`, in order. Redis reads use
     /// pipelines of at most [`ANY_CHUNK`] bounded GETRANGEs (never MGET, which has no per-value
     /// bound), each under the operation timeout, and stop at the first chunk with an entry.
     pub async fn get_any_with_state(&self, keys: &[String]) -> Option<Cached> {
-        let Config::Redis {
+        #[cfg(feature = "server")]
+        if let Config::Redis {
             namespace,
             max_entry_bytes,
             operation_timeout_ms,
             ..
         } = &self.config
-        else {
-            for key in keys {
-                if let Some(cached) = self.get_with_state(key).await {
+        {
+            let connection = self.redis.as_ref()?;
+            for chunk in keys.chunks(ANY_CHUNK) {
+                let mut pipe = redis::pipe();
+                for key in chunk {
+                    pipe.cmd("GETRANGE")
+                        .arg(format!("{namespace}:{key}"))
+                        .arg(0)
+                        .arg(*max_entry_bytes);
+                }
+                let mut connection = connection.clone();
+                let Ok(Ok(values)) = tokio::time::timeout(
+                    Duration::from_millis(*operation_timeout_ms),
+                    pipe.query_async::<Vec<Vec<u8>>>(&mut connection),
+                )
+                .await
+                else {
+                    return None;
+                };
+                if let Some(cached) = values
+                    .iter()
+                    .find_map(|bytes| decode(bytes, Some(*max_entry_bytes)))
+                {
                     return Some(cached);
                 }
             }
             return None;
-        };
-        let connection = self.redis.as_ref()?;
-        for chunk in keys.chunks(ANY_CHUNK) {
-            let mut pipe = redis::pipe();
-            for key in chunk {
-                pipe.cmd("GETRANGE")
-                    .arg(format!("{namespace}:{key}"))
-                    .arg(0)
-                    .arg(*max_entry_bytes);
-            }
-            let mut connection = connection.clone();
-            let Ok(Ok(values)) = tokio::time::timeout(
-                Duration::from_millis(*operation_timeout_ms),
-                pipe.query_async::<Vec<Vec<u8>>>(&mut connection),
-            )
-            .await
-            else {
-                return None;
-            };
-            if let Some(cached) = values
-                .iter()
-                .find_map(|bytes| decode(bytes, Some(*max_entry_bytes)))
-            {
+        }
+        for key in keys {
+            if let Some(cached) = self.get_with_state(key).await {
                 return Some(cached);
             }
         }
@@ -402,6 +418,7 @@ impl Cache {
                 memory.bytes += bytes.len();
                 memory.entries.insert(key, bytes.into());
             }
+            #[cfg(feature = "server")]
             Config::Redis {
                 namespace,
                 operation_timeout_ms,
@@ -421,6 +438,8 @@ impl Cache {
                 )
                 .await;
             }
+            #[cfg(not(feature = "server"))]
+            Config::Redis { .. } => {}
             Config::Disabled => {}
         }
     }

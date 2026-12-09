@@ -1,17 +1,23 @@
 //! Application-only structured events, separate from HTTP access logs.
 use crate::access_log::{Format, Output};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+#[cfg(feature = "server")]
+use serde::Serialize;
+#[cfg(feature = "server")]
 use std::{
     collections::BTreeMap,
     fmt,
     io::{self, Write},
     path::Path,
 };
+#[cfg(feature = "server")]
 use tracing::{
     field::{Field, Visit},
     Event, Subscriber,
 };
+#[cfg(feature = "server")]
 use tracing_appender::non_blocking::{NonBlocking, NonBlockingBuilder, WorkerGuard};
+#[cfg(feature = "server")]
 use tracing_subscriber::{
     layer::{Context, SubscriberExt},
     Layer,
@@ -28,6 +34,7 @@ pub enum Level {
     Debug,
     Trace,
 }
+#[cfg(feature = "server")]
 impl Level {
     fn accepts(self, level: &tracing::Level) -> bool {
         match self {
@@ -58,7 +65,11 @@ impl Default for Config {
         }
     }
 }
-fn invalid() -> io::Error {
+#[cfg(feature = "server")]
+mod runtime {
+    use super::*;
+
+    fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
         "invalid application log configuration",
@@ -232,5 +243,8 @@ impl<S: Subscriber> Layer<S> for AppLayer {
         let _ = writeln!(self.writer.clone(), "{line}");
     }
 }
+}
+#[cfg(feature = "server")]
 const APP_TARGET: &str = "sirius_api_proxy";
+#[cfg(feature = "server")]
 const APP_PREFIX: &str = "sirius_api_proxy::";

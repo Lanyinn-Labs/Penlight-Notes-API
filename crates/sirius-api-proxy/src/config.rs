@@ -324,41 +324,58 @@ impl Config {
         if let Some(routing) = &self.node_routing {
             routing.validate(self.region)?;
         }
-        if let Some(auth) = &self.client_auth {
-            auth.validate()?;
-            if [&self.api_token_env, &self.internal_token_env]
-                .into_iter()
-                .chain(self.peer_token_env.as_ref())
-                .any(|name| name == &auth.signing_key_env || name == &auth.database.password_env)
-            {
-                return Err(AppError::Config(
-                    "client authorization secrets need independent environment references",
-                ));
+        #[cfg(feature = "server")]
+        {
+            if let Some(auth) = &self.client_auth {
+                auth.validate()?;
+                if [&self.api_token_env, &self.internal_token_env]
+                    .into_iter()
+                    .chain(self.peer_token_env.as_ref())
+                    .any(|name| name == &auth.signing_key_env || name == &auth.database.password_env)
+                {
+                    return Err(AppError::Config(
+                        "client authorization secrets need independent environment references",
+                    ));
+                }
+            }
+            if let Some(dispatch) = &self.asset_dispatch {
+                dispatch.validate()?;
+            }
+            if let Some(log) = &self.logging {
+                log.validate()
+                    .map_err(|_| AppError::Config("invalid application logging configuration"))?;
+            }
+            if let Some(tls) = &self.tls {
+                tls.validate()
+                    .map_err(|_| AppError::Config("invalid listener TLS configuration"))?;
+            }
+            if let Some(log) = &self.access_log {
+                log.validate()
+                    .map_err(|_| AppError::Config("invalid access log configuration"))?;
+            }
+            if let Some(database) = &self.master_database {
+                database.validate(self)?;
+            }
+            if let Some(git) = &self.master_git {
+                git.validate(self)?;
+            }
+            if let Some(notify) = &self.master_notify {
+                notify.validate(self)?;
             }
         }
-        if let Some(dispatch) = &self.asset_dispatch {
-            dispatch.validate()?;
-        }
-        if let Some(log) = &self.logging {
-            log.validate()
-                .map_err(|_| AppError::Config("invalid application logging configuration"))?;
-        }
-        if let Some(tls) = &self.tls {
-            tls.validate()
-                .map_err(|_| AppError::Config("invalid listener TLS configuration"))?;
-        }
-        if let Some(log) = &self.access_log {
-            log.validate()
-                .map_err(|_| AppError::Config("invalid access log configuration"))?;
-        }
-        if let Some(database) = &self.master_database {
-            database.validate(self)?;
-        }
-        if let Some(git) = &self.master_git {
-            git.validate(self)?;
-        }
-        if let Some(notify) = &self.master_notify {
-            notify.validate(self)?;
+        #[cfg(not(feature = "server"))]
+        if self.client_auth.is_some()
+            || self.asset_dispatch.is_some()
+            || self.logging.is_some()
+            || self.tls.is_some()
+            || self.access_log.is_some()
+            || self.master_database.is_some()
+            || self.master_git.is_some()
+            || self.master_notify.is_some()
+        {
+            return Err(AppError::Config(
+                "server-only configuration requires the server feature",
+            ));
         }
         if let Some(sync) = &self.master_sync {
             sync.validate()?;

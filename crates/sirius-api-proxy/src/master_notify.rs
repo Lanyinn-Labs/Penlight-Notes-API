@@ -1,9 +1,13 @@
 //! Bounded owner-to-consumer wakeup delivery. Acceptance is not synchronization success.
+#[cfg(feature = "server")]
 use crate::{master_registry::Scope, master_sync::UpdateHint};
+#[cfg(feature = "server")]
 use reqwest::{header, StatusCode};
 use serde::Deserialize;
+#[cfg(feature = "server")]
 use std::time::Duration;
 
+#[cfg(feature = "server")]
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("invalid Master notification destination or hint")]
@@ -14,6 +18,7 @@ pub enum Error {
 
 /// One consumer's delivery state. A restart may resend the current hint safely.
 /// Failed requests do not advance the acknowledgement, so the caller can retry.
+#[cfg(feature = "server")]
 pub struct Target {
     http: reqwest::Client,
     url: reqwest::Url,
@@ -21,6 +26,7 @@ pub struct Target {
     scope: Scope,
     accepted: Option<String>,
 }
+#[cfg(feature = "server")]
 impl Target {
     pub fn new(
         origin: &str,
@@ -146,6 +152,7 @@ pub struct TargetConfig {
     #[serde(default)]
     pub allow_http: bool,
 }
+#[cfg(feature = "server")]
 impl Config {
     pub fn validate(&self, config: &crate::config::Config) -> Result<(), crate::error::AppError> {
         if !config.region.master_supported()
@@ -199,9 +206,11 @@ impl Config {
         Ok(())
     }
 }
+#[cfg(feature = "server")]
 fn bad_config() -> crate::error::AppError {
     crate::error::AppError::Config("invalid Master notification configuration")
 }
+#[cfg(feature = "server")]
 fn scope(config: &crate::config::Config) -> Scope {
     Scope {
         region: config.region,
@@ -210,6 +219,7 @@ fn scope(config: &crate::config::Config) -> Scope {
     }
 }
 /// Check all deployment profiles before any background task can transmit credentials.
+#[cfg(feature = "server")]
 pub(crate) fn validate_tokens(
     configs: &[&crate::config::Config],
 ) -> Result<(), crate::error::AppError> {
@@ -233,7 +243,9 @@ pub(crate) fn validate_tokens(
 
 /// Configured consumers for one scope. Holds no publication state of its own:
 /// callers supply the committed content hash they actually serve.
+#[cfg(feature = "server")]
 pub(crate) struct Targets(Vec<(String, Target)>);
+#[cfg(feature = "server")]
 impl Targets {
     pub(crate) fn new(policy: &Config, scope: Scope) -> Result<Self, crate::error::AppError> {
         policy.validate_policy(&scope)?;
@@ -286,6 +298,7 @@ impl Targets {
     }
 }
 
+#[cfg(feature = "server")]
 pub struct Worker {
     targets: Targets,
     directory: std::path::PathBuf,
@@ -293,6 +306,7 @@ pub struct Worker {
     interval: Duration,
     game: std::sync::Arc<crate::client::GameClient>,
 }
+#[cfg(feature = "server")]
 impl Worker {
     pub fn new(
         config: &crate::config::Config,
@@ -354,6 +368,7 @@ impl Worker {
     }
 }
 
+#[cfg(feature = "server")]
 pub(crate) fn protected_tokens(configs: &[&crate::config::Config]) -> Vec<String> {
     let mut protected = Vec::new();
     for c in configs {

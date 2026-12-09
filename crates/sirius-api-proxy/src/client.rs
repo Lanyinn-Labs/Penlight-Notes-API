@@ -142,9 +142,13 @@ enum VersionNeed {
 
 pub struct GameClient {
     master_sync_wake: tokio::sync::Notify,
+    #[cfg(feature = "server")]
     master_git_wake: tokio::sync::Notify,
+    #[cfg(feature = "server")]
     master_database_wake: tokio::sync::Notify,
+    #[cfg(feature = "server")]
     master_database_reader: Option<crate::master_database::Reader>,
+    #[cfg(feature = "server")]
     client_auth: Option<crate::client_auth::Authenticator>,
     master_publication_wake: tokio::sync::Notify,
     node_routing: Option<crate::node_routing::Router>,
@@ -175,6 +179,7 @@ pub struct GameClient {
     /// Global: health of the SDK login path (present with `sdk`).
     sdk_path: Option<PathHealth>,
     /// Master table read admission, shared by every region of the process.
+    #[cfg(feature = "server")]
     table_reads: crate::master_admission::Gate,
     /// Global SDK sessions, shared by every region of the deployment.
     sdk_sessions: Arc<crate::sdk_session::SdkSessions>,
@@ -227,6 +232,7 @@ impl GameClient {
         Self::build(config, false, None)
     }
     /// A region of a deployment whose regions share `sdk_sessions`.
+    #[cfg(feature = "server")]
     pub(crate) fn with_sdk_sessions(
         config: Config,
         sdk_sessions: Arc<crate::sdk_session::SdkSessions>,
@@ -327,6 +333,7 @@ impl GameClient {
             .clone()
             .map(|routing| crate::node_routing::Router::new(routing, config.region))
             .transpose()?;
+        #[cfg(feature = "server")]
         let client_auth = config
             .client_auth
             .as_ref()
@@ -336,11 +343,15 @@ impl GameClient {
             })
             .transpose()?;
         Ok(Arc::new(Self {
+            #[cfg(feature = "server")]
             client_auth,
             master_sync_wake: tokio::sync::Notify::new(),
             master_publication_wake: tokio::sync::Notify::new(),
+            #[cfg(feature = "server")]
             master_git_wake: tokio::sync::Notify::new(),
+            #[cfg(feature = "server")]
             master_database_wake: tokio::sync::Notify::new(),
+            #[cfg(feature = "server")]
             master_database_reader: config
                 .master_database
                 .as_ref()
@@ -367,13 +378,16 @@ impl GameClient {
             sdk,
             path,
             sdk_path,
+            #[cfg(feature = "server")]
             table_reads: crate::master_admission::Gate::tables(),
             sdk_sessions,
         }))
     }
+    #[cfg(feature = "server")]
     pub(crate) fn table_reads(&self) -> &crate::master_admission::Gate {
         &self.table_reads
     }
+    #[cfg(feature = "server")]
     pub(crate) fn client_auth(&self) -> Option<&crate::client_auth::Authenticator> {
         self.client_auth.as_ref()
     }
@@ -400,7 +414,7 @@ impl GameClient {
     pub(crate) fn set_test_timeout(client: &mut Arc<Self>, duration: Duration) {
         Arc::get_mut(client).unwrap().timeout = duration;
     }
-    #[cfg(test)]
+    #[cfg(all(test, feature = "server"))]
     pub(crate) fn set_test_table_gate(client: &mut Arc<Self>, gate: crate::master_admission::Gate) {
         Arc::get_mut(client).unwrap().table_reads = gate;
     }
@@ -487,6 +501,7 @@ impl GameClient {
     pub fn environment(&self) -> &str {
         &self.config.environment
     }
+    #[cfg(feature = "server")]
     pub(crate) fn request_master_sync(
         &self,
         hint: &crate::master_sync::UpdateHint,
@@ -518,27 +533,33 @@ impl GameClient {
     pub async fn master_update_status(&self) -> Value {
         self.state.lock().await.master_update.clone()
     }
+    #[cfg(feature = "server")]
     pub(crate) fn master_database_reader(&self) -> Option<&crate::master_database::Reader> {
         self.master_database_reader.as_ref()
     }
     pub async fn master_database_status(&self) -> Value {
         self.state.lock().await.master_database.clone()
     }
+    #[cfg(feature = "server")]
     pub(crate) async fn record_master_database(&self, value: Value) {
         self.state.lock().await.master_database = value;
     }
+    #[cfg(feature = "server")]
     pub(crate) async fn master_database_notified(&self) {
         self.master_database_wake.notified().await;
     }
     pub async fn master_git_status(&self) -> Value {
         self.state.lock().await.master_git.clone()
     }
+    #[cfg(feature = "server")]
     pub(crate) async fn record_master_git(&self, value: Value) {
         self.state.lock().await.master_git = value;
     }
+    #[cfg(feature = "server")]
     pub(crate) async fn master_git_notified(&self) {
         self.master_git_wake.notified().await;
     }
+    #[cfg(feature = "server")]
     pub(crate) async fn master_publication_notified(&self) {
         self.master_publication_wake.notified().await;
     }
@@ -547,8 +568,11 @@ impl GameClient {
         self.state.lock().await.master_update = value;
         if published {
             self.master_publication_wake.notify_one();
-            self.master_git_wake.notify_one();
-            self.master_database_wake.notify_one();
+            #[cfg(feature = "server")]
+            {
+                self.master_git_wake.notify_one();
+                self.master_database_wake.notify_one();
+            }
         }
     }
     pub(crate) async fn refresh_master_target(

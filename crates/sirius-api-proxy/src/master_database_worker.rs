@@ -1,10 +1,13 @@
 //! Retryable database publication independent of installed Master files and other consumers.
+#[cfg(feature = "server")]
 use crate::{
-    client::GameClient, config::Config as GameConfig, error::AppError, master_database as db,
-    master_registry::Scope,
+    client::GameClient, config::Config as GameConfig, error::AppError, master_registry::Scope,
 };
+use crate::master_database as db;
 use serde::Deserialize;
+#[cfg(feature = "server")]
 use serde_json::json;
+#[cfg(feature = "server")]
 use std::{path::PathBuf, sync::Arc, time::Duration};
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -16,6 +19,7 @@ pub struct Config {
 fn interval() -> u64 {
     300
 }
+#[cfg(feature = "server")]
 impl Config {
     pub fn validate(&self, game: &GameConfig) -> Result<(), AppError> {
         if !game.region.master_supported()
@@ -34,6 +38,7 @@ impl Config {
             .map_err(|_| AppError::Config("invalid Master database connection configuration"))
     }
 }
+#[cfg(feature = "server")]
 pub(crate) fn validate_tokens(configs: &[&GameConfig]) -> Result<(), AppError> {
     let mut protected = crate::master_notify::protected_tokens(configs);
     for c in configs {
@@ -95,6 +100,7 @@ pub(crate) fn validate_tokens(configs: &[&GameConfig]) -> Result<(), AppError> {
     }
     Ok(())
 }
+#[cfg(feature = "server")]
 pub struct Worker {
     config: Config,
     source: PathBuf,
@@ -102,6 +108,7 @@ pub struct Worker {
     game: Arc<GameClient>,
     last_success: Option<db::Receipt>,
 }
+#[cfg(feature = "server")]
 impl Worker {
     pub fn new(config: &GameConfig, game: Arc<GameClient>) -> Result<Self, AppError> {
         config.validate()?;

@@ -1,4 +1,5 @@
 //! Background catalog observation and durable updater reconciliation.
+#[cfg(feature = "server")]
 use crate::{
     asset_dispatch_admin::{DispatchStatus, ObservationStatus, ReconcileStatus},
     asset_jobs::{self, Operation, Request, Status},
@@ -9,8 +10,12 @@ use crate::{
     resources::ResourceSnapshot,
 };
 use serde::Deserialize;
+#[cfg(feature = "server")]
 use sha2::{Digest, Sha256};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::path::PathBuf;
+#[cfg(feature = "server")]
+use std::{sync::Arc, time::Duration};
+#[cfg(feature = "server")]
 use tokio::sync::watch;
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,7 +41,15 @@ pub struct Target {
     pub require_full_export: bool,
     pub require_publication: bool,
 }
-impl Config {
+#[cfg(feature = "server")]
+pub use runtime::Worker;
+#[cfg(feature = "server")]
+pub(crate) use runtime::FAILURE_CODES;
+#[cfg(feature = "server")]
+mod runtime {
+    use super::*;
+
+    impl Config {
     pub fn validate(&self) -> Result<(), AppError> {
         if self.state_directory.as_os_str().is_empty()
             || !(1..=16).contains(&self.targets.len())
@@ -526,4 +539,5 @@ fn matches_outcome(identity: &Identity, o: &asset_jobs::Outcome) -> bool {
                 .as_ref()
                 .is_some_and(|e| e.full_export && (e.retained || o.publication_id.is_some())))
         && (!identity.require_publication || o.publication_id.is_some())
+}
 }
