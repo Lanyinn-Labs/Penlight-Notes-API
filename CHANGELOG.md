@@ -4,6 +4,12 @@
 
 暂无未发布变更。
 
+## 0.5.0 — 2026-12-30
+
+- 同步上游 Sirius API Proxy 至 **1.4.0**，并将底层协议实现重构为按需引入的 Cargo Workspace 分层子 crate（`sirius-core`、`sirius-net`、`sirius-protocol`、`sirius-cache`、`sirius-global-sdk`、`sirius-master`、`sirius-internal`、`sirius-game`、`sirius-routing`、`sirius-master-pipeline`），移除未使用的服务端、Registry、Asset Dispatch 与数据库组件，并继续裁剪 Redis / Git / PostgreSQL 依赖。
+- 随附 Protobuf 协议目录迁至根目录 `protocol/`（同步更新 `data/jp-client.json`、Docker 镜像与发行包布局），保留原生激奏 Arena 协议扩展与日服 `GetPlayerData` 精简逻辑。
+- 继承上游 1.4.0 的多项稳定性与安全改进：非 gRPC 响应快速失败、未知 Protobuf 字段检测、Master 更新直接取自自身 `VERSION` 响应并支持连续失败退避与维护期状态区分，以及依赖安全更新。
+
 ## 0.4.2 — 2026-12-29
 
 - 日服客户端版本更新至 1.3.0 / 1.4.0。

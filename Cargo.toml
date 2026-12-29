@@ -80,7 +80,7 @@ uuid = { version = "1", features = ["v4"] }
 
 [package]
 name = "penlight-notes-api"
-version = "0.4.2"
+version = "0.5.0"
 edition = "2021"
 description = "Unofficial API server for BanG Dream! Our Notes"
 license = "MIT"
