@@ -173,6 +173,12 @@ fn read_current_inner(
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub version: String,
+    #[serde(
+        rename = "releaseVersion",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub release_version: Option<String>,
     pub files: Vec<Entry>,
 }
 #[derive(Clone, Deserialize, Serialize)]
@@ -273,6 +279,10 @@ impl Manifest {
         }
         let manifest: Self = serde_json::from_slice(bytes).map_err(|_| MasterError::Format)?;
         if !safe_version(&manifest.version)
+            || manifest
+                .release_version
+                .as_deref()
+                .is_some_and(|version| !safe_version(version))
             || manifest.files.is_empty()
             || manifest.files.len() > 4096
         {

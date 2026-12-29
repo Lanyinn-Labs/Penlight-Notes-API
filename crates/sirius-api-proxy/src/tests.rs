@@ -703,6 +703,7 @@ fn master_fixture() -> (
     use crate::master::{Entry, Manifest, MasterDecoder};
     let manifest = Manifest {
         version: "fixture-v1".into(),
+        release_version: None,
         files: vec![Entry {
             name: "MasterFixture.bin".into(),
             size: 160,
@@ -772,7 +773,14 @@ fn master_manifest_rejects_traversal_duplicates_bad_hash_and_unbounded_files() {
         let mut value = original.clone();
         value["version"] = json!(version);
         assert!(Manifest::parse(&serde_json::to_vec(&value).unwrap()).is_err());
+        let mut release_value = original.clone();
+        release_value["releaseVersion"] = json!(version);
+        assert!(Manifest::parse(&serde_json::to_vec(&release_value).unwrap()).is_err());
     }
+    let mut with_release = original.clone();
+    with_release["releaseVersion"] = json!("1.4.0.100");
+    let parsed = Manifest::parse(&serde_json::to_vec(&with_release).unwrap()).unwrap();
+    assert_eq!(parsed.release_version.as_deref(), Some("1.4.0.100"));
     let mut duplicate = original.clone();
     duplicate["files"]
         .as_array_mut()
@@ -17704,6 +17712,7 @@ fn install_plain_master(
     tables.sort_by_key(|(name, _)| *name);
     let source = crate::master::Manifest {
         version: version.into(),
+        release_version: None,
         files: tables
             .iter()
             .map(|(name, _)| crate::master::Entry {
