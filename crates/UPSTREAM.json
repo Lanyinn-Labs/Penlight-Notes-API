@@ -1,0 +1,19 @@
+{
+  "repository": "https://github.com/Srirus-Project/sirius-api-proxy",
+  "revision": "8947721a007c6a90583c2621e164dbbbd60e3f24",
+  "version": "1.4.0",
+  "license": "MIT",
+  "crates": [
+    "sirius-core",
+    "sirius-net",
+    "sirius-protocol",
+    "sirius-cache",
+    "sirius-global-sdk",
+    "sirius-master",
+    "sirius-internal",
+    "sirius-game",
+    "sirius-routing",
+    "sirius-master-pipeline"
+  ],
+  "modifications": "Selected layered crates from upstream v1.4.0 workspace under MIT license. Added native Gekisou Arena protocol operations, streamlined JP PlayerData check, and gated unused Redis/Git/PostgreSQL backends."
+}

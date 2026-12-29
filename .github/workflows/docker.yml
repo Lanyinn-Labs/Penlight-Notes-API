@@ -16,6 +16,7 @@ on:
       - 'src/**'
       - 'data/**'
       - 'crates/**'
+      - 'protocol/**'
       - 'scripts/**'
       - 'LICENSE'
       - 'THIRD-PARTY-NOTICES.md'

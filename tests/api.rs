@@ -170,14 +170,36 @@ async fn resource_snapshot_uses_optional_api_key_and_online_jp_protocol() {
 #[tokio::test]
 async fn configured_upstream_is_not_reported_as_ready() {
     let mut config = Config::default();
-    config.regions[1].sirius = Some(serde_json::from_value(serde_json::json!({
-        "region":"jp", "platform":"Android", "environment":"release",
-        "endpoint":"https://example.invalid", "client_version":"1.0.3",
-        "protocol_directory":std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/sirius-api-proxy/protocol/sirius/1.0.3"),
-        "api_token_env":"unused", "internal_token_env":"unused", "accounts":[],
-        "default_cdn_root":"https://static.bang-dream-on.jp",
-        "cdn_credential_env":{"https://static.bang-dream-on.jp":"PENLIGHT_CDN_PASSWORD"}
-    })).unwrap());
+    config.regions[1].sirius = Some(penlight_notes_api::config::SiriusConfig {
+        game: sirius_game::GameSettings {
+            region: sirius_core::region::Region::Jp,
+            platform: sirius_core::region::Platform::Android,
+            protocol_directory: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("protocol/sirius/1.0.3"),
+            environment: "release".into(),
+            endpoint: "https://example.invalid".into(),
+            client_version: "1.0.3".into(),
+            session_lock: true,
+            upstream: sirius_game::UpstreamConfig::default(),
+            response_cache: Default::default(),
+            accounts: vec![],
+            account_pool: sirius_game::PoolPolicy::default(),
+            global_login: None,
+            player_id_env: None,
+            player_credential_env: None,
+            resource_snapshot: None,
+            default_cdn_root: "https://static.bang-dream-on.jp".into(),
+            cdn_credential_env: std::collections::BTreeMap::from([(
+                "https://static.bang-dream-on.jp".into(),
+                "PENLIGHT_CDN_PASSWORD".into(),
+            )]),
+            user_agent: concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION")),
+        },
+        node_routing: None,
+        master_directory: None,
+        master_update: None,
+        master_sync: None,
+    });
     let (status, body) = call(config, "/servers", None).await;
     assert_eq!(status, 200);
     assert_eq!(body["servers"][1]["upstream_configured"], true);

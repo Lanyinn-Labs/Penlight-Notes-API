@@ -20,7 +20,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sirius_api_proxy::peer::Operation;
+use sirius_internal::peer::Operation;
 
 #[derive(Serialize)]
 struct CurrentArenaResponse {

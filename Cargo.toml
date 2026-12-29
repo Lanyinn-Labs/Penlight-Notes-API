@@ -1,3 +1,83 @@
+[workspace]
+resolver = "2"
+members = [
+    ".",
+    "crates/sirius-core",
+    "crates/sirius-net",
+    "crates/sirius-protocol",
+    "crates/sirius-cache",
+    "crates/sirius-global-sdk",
+    "crates/sirius-master",
+    "crates/sirius-internal",
+    "crates/sirius-game",
+    "crates/sirius-routing",
+    "crates/sirius-master-pipeline",
+]
+default-members = ["."]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.96"
+license = "MIT"
+repository = "https://github.com/Lanyinn-Labs/Penlight-Notes-API"
+
+[workspace.lints]
+
+[workspace.dependencies]
+sirius-core = { path = "crates/sirius-core" }
+sirius-net = { path = "crates/sirius-net" }
+sirius-protocol = { path = "crates/sirius-protocol" }
+sirius-cache = { path = "crates/sirius-cache" }
+sirius-global-sdk = { path = "crates/sirius-global-sdk" }
+sirius-master = { path = "crates/sirius-master" }
+sirius-internal = { path = "crates/sirius-internal" }
+sirius-game = { path = "crates/sirius-game" }
+sirius-routing = { path = "crates/sirius-routing" }
+sirius-master-pipeline = { path = "crates/sirius-master-pipeline" }
+
+axum = "0.8"
+base64 = "0.22"
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+dotenvy = "0.15"
+flate2 = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+heck = "0.5"
+http = "1"
+http-body-util = "0.1"
+httparse = "1"
+hyper = "1"
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "http2", "webpki-roots", "ring", "tls12"] }
+hyper-util = "0.1"
+md-5 = { version = "0.11", default-features = false }
+metrics = "0.25"
+pbjson = "0.9"
+pbjson-build = "0.9"
+prost = "0.14"
+prost-build = "0.14"
+prost-reflect = "0.16"
+prost-types = "0.14"
+protox = "0.9"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+# Held back upstream: 0.23.48 deprecates the ring provider and changes preferred key exchange groups.
+rustls = { version = ">=0.23.46, <0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = { version = "0.11", default-features = false }
+subtle = "2"
+tar = { version = "0.4.46", default-features = false }
+tempfile = "3"
+thiserror = "2"
+tokio = "1"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["trace"] }
+tower-service = "0.3"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
 [package]
 name = "penlight-notes-api"
 version = "0.4.2"
@@ -7,22 +87,31 @@ license = "MIT"
 repository = "https://github.com/Lanyinn-Labs/Penlight-Notes-API"
 
 [dependencies]
-axum = "0.8"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "fs"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-subtle = "2"
-chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
-dotenvy = "0.15"
-thiserror = "2"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-tower-http = { version = "0.6", features = ["trace"] }
-sirius-api-proxy = { path = "crates/sirius-api-proxy", default-features = false }
+axum.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "net", "fs"] }
+serde.workspace = true
+serde_json.workspace = true
+subtle.workspace = true
+chrono.workspace = true
+dotenvy.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tower-http.workspace = true
+sirius-core.workspace = true
+sirius-net.workspace = true
+sirius-protocol.workspace = true
+sirius-cache.workspace = true
+sirius-global-sdk.workspace = true
+sirius-master.workspace = true
+sirius-internal.workspace = true
+sirius-game.workspace = true
+sirius-routing.workspace = true
+sirius-master-pipeline.workspace = true
 
 [dev-dependencies]
-tempfile = "3"
-tower = { version = "0.5", features = ["util"] }
+tempfile.workspace = true
+tower.workspace = true
 
 [profile.release]
 lto = "thin"

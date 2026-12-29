@@ -30,17 +30,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .into(),
             );
         }
-        use sirius_api_proxy::master::{import_directory, key_from_hex, MasterDecoder};
+        use sirius_master::{
+            decoder::{key_from_hex, MasterDecoder},
+            import::import_directory_for_region,
+        };
         penlight_notes_api::config::load_dotenv().map_err(std::io::Error::other)?;
         penlight_notes_api::client_release::ClientRelease::load()
             .map_err(std::io::Error::other)?
             .install_defaults();
         let key = key_from_hex(&std::env::var("PENLIGHT_MASTER_KEY_HEX")?)?;
         let iv = key_from_hex(&std::env::var("PENLIGHT_MASTER_IV_HEX")?)?;
-        let receipt = import_directory(
+        let receipt = import_directory_for_region(
             std::path::Path::new(&arguments[1]),
             std::path::Path::new(&arguments[2]),
             &MasterDecoder::new(&key, iv),
+            None,
+            sirius_core::region::Region::Jp,
         )?;
         println!("{}", serde_json::to_string(&receipt)?);
         return Ok(());
@@ -59,14 +64,9 @@ async fn run_master_update(config: Config) -> Result<(), Box<dyn std::error::Err
     let client = api::load_client(&config)
         .map_err(std::io::Error::other)?
         .ok_or("JP protocol configuration is required")?;
-    let settings = config
-        .region(penlight_notes_api::region::Region::Jp)
-        .sirius
-        .as_ref()
-        .ok_or("JP protocol configuration is required")?;
-    let updater =
-        sirius_api_proxy::master_update::MasterUpdater::new(settings, client.core.clone())
-            .map_err(|_| "Master update configuration or secrets are unavailable")?;
+    let updater = client
+        .build_master_updater()
+        .map_err(|_| "Master update configuration or secrets are unavailable")?;
     let result = updater.update_once().await?;
     println!("{}", serde_json::to_string(&result)?);
     Ok(())

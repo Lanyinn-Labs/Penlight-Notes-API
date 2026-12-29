@@ -6,7 +6,8 @@ use axum::{
 };
 use serde::{ser::SerializeSeq, Deserialize, Serialize, Serializer};
 use serde_json::{json, Value};
-use sirius_api_proxy::{master_registry::PublishedManifest, peer::Operation};
+use sirius_internal::peer::Operation;
+use sirius_master::published::PublishedManifest;
 use std::{path::Path as FsPath, sync::Arc};
 
 use super::SharedState;
@@ -98,8 +99,8 @@ enum MasterUpdateHealth {
 pub async fn health(State(state): State<SharedState>) -> impl IntoResponse {
     let (upstream, master_update) = match &state.sirius {
         Some(client) => {
-            let (upstream, mut raw) =
-                tokio::join!(upstream_status(&state), client.core.master_update_status());
+            let upstream = upstream_status(&state).await;
+            let mut raw = client.master_update_status();
             // Health is public: expose task state, never account data or private diagnostics.
             (
                 upstream,
@@ -180,7 +181,7 @@ pub async fn servers(State(config): State<SharedState>) -> impl IntoResponse {
             client_version: region
                 .sirius
                 .as_ref()
-                .map(|protocol| protocol.client_version.as_str()),
+                .map(|protocol| protocol.game.client_version.as_str()),
             upstream_configured: region.sirius.is_some(),
             upstream_ready: region.region == Region::Jp && region.enabled && upstream_ready,
             status: if !region.enabled {
@@ -549,5 +550,5 @@ pub async fn master_updater(
     Path(region): Path<String>,
 ) -> Result<impl IntoResponse, AppError> {
     let client = online(&state, Region::parse(&region)?)?;
-    Ok(envelope_json(client.core.master_update_status().await))
+    Ok(envelope_json(client.master_update_status()))
 }

@@ -9,7 +9,17 @@ use crate::{
     region::Region,
 };
 use serde_json::{json, Value};
-use sirius_api_proxy::{client::GameClient, peer::Operation};
+use sirius_core::{error::AppError as UpstreamError, future::BoxFuture, scope::Scope};
+use sirius_game::GameClient;
+use sirius_internal::{observation::Observation, peer::Operation};
+use sirius_master::published::PublishedManifest;
+use sirius_master_pipeline::{
+    hub::{PublicationHub, Workers},
+    sync::{self, Syncer},
+    target::{MasterTarget, MasterTargetSource, TargetError},
+    update::{self, MasterUpdater},
+};
+use sirius_routing::{QueryService, Settings as RoutingSettings};
 use std::{
     future::Future,
     pin::Pin,
@@ -20,8 +30,30 @@ use tokio::sync::Mutex;
 
 type TableCache = Arc<std::sync::Mutex<std::collections::HashMap<(String, String), Arc<Value>>>>;
 
+const USER_AGENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
+
+struct GameMasterTargets(Arc<GameClient>);
+impl MasterTargetSource for GameMasterTargets {
+    fn current(&self) -> BoxFuture<'_, Result<MasterTarget, TargetError>> {
+        Box::pin(async {
+            match self.0.announced_master().await {
+                Ok(announced) => Ok(MasterTarget {
+                    version: announced.version,
+                    resource_version: announced.resource_version,
+                    root: announced.cdn_root,
+                    password: announced.cdn_password,
+                }),
+                Err(UpstreamError::Maintenance(_)) => Err(TargetError::Maintenance),
+                Err(_) => Err(TargetError::Unavailable),
+            }
+        })
+    }
+}
+
 pub struct SiriusClient {
     pub core: Arc<GameClient>,
+    queries: QueryService,
+    hub: Arc<PublicationHub>,
     settings: SiriusConfig,
     player_data: Mutex<Option<(Instant, Arc<Value>)>>,
     table_cache: TableCache,
@@ -29,17 +61,52 @@ pub struct SiriusClient {
 
 impl SiriusClient {
     pub fn new(settings: SiriusConfig) -> Result<Self, String> {
-        if settings.region != sirius_api_proxy::region::Region::Jp {
+        if settings.game.region != sirius_core::region::Region::Jp {
             return Err("JP integration requires a JP protocol configuration".into());
         }
-        let core = GameClient::new(settings.clone())
+        let core = GameClient::new(settings.game.clone())
             .map_err(|error| format!("protocol initialization failed: {error}"))?;
+        let routing = match &settings.node_routing {
+            Some(policy) => {
+                let tokens = policy
+                    .tokens()
+                    .map_err(|error| format!("peer routing configuration failed: {error}"))?;
+                Some(RoutingSettings {
+                    region: settings.game.region,
+                    policy: policy.clone(),
+                    tokens,
+                })
+            }
+            None => None,
+        };
+        let queries = QueryService::new(core.clone(), routing)
+            .map_err(|error| format!("query router initialization failed: {error}"))?;
+        let scope = Scope {
+            region: settings.game.region,
+            environment: settings.game.environment.clone(),
+            platform: settings.game.platform,
+        };
+        let hub = Arc::new(PublicationHub::new(
+            scope,
+            Workers {
+                update: settings.master_update.is_some(),
+                sync: settings.master_sync.is_some(),
+                git: false,
+                database: false,
+            },
+        ));
         Ok(Self {
             core,
+            queries,
+            hub,
             settings,
             player_data: Mutex::new(None),
             table_cache: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         })
+    }
+
+    pub fn master_update_status(&self) -> Value {
+        self.hub.update_status()
     }
 
     pub async fn ready(&self) -> bool {
@@ -63,20 +130,21 @@ impl SiriusClient {
     }
 
     pub async fn application(&self) -> Result<Value, AppError> {
-        let execution = self.core.public_query(Operation::Version {}).await;
+        let execution = self.queries.query(Operation::Version {}).await;
         let available = match execution.result {
             Ok(_) => true,
             Err(
-                sirius_api_proxy::error::AppError::Grpc(_)
-                | sirius_api_proxy::error::AppError::Maintenance(_)
-                | sirius_api_proxy::error::AppError::UpstreamUnavailable,
+                UpstreamError::Grpc(_)
+                | UpstreamError::Maintenance(_)
+                | UpstreamError::UpstreamUnavailable,
             ) => false,
             Err(error) => return Err(map_error(error)),
         };
+        let routes = sirius_core::rpc::for_family(self.settings.game.region.family());
         Ok(
             json!({"region":"jp", "status":if available {"available"} else {"unavailable"},
-            "platform":self.core.platform(), "observation":execution.observation,
-            "supported_rpcs":self.core.supported_routes()}),
+            "platform":self.settings.game.platform, "observation":execution.observation,
+            "supported_rpcs":routes}),
         )
     }
 
@@ -85,7 +153,7 @@ impl SiriusClient {
             operation,
             Operation::MusicRanking { .. } | Operation::ChallengeRanking { .. }
         );
-        let mut value = self.core.public_call(operation).await.map_err(map_error)?;
+        let mut value = self.queries.call(operation).await.map_err(map_error)?;
         if ranking {
             if let Some(object) = value.as_object_mut() {
                 object.remove("myRank");
@@ -127,25 +195,23 @@ impl SiriusClient {
     }
 
     pub fn master_configured(&self) -> bool {
-        self.core.master_directory().is_some()
+        self.settings.master_directory.is_some()
     }
 
-    pub async fn master_manifest(
-        &self,
-    ) -> Result<sirius_api_proxy::master_registry::PublishedManifest, AppError> {
+    pub async fn master_manifest(&self) -> Result<PublishedManifest, AppError> {
         let root = self
-            .core
-            .master_directory()
-            .ok_or(AppError::MasterDataUnavailable)?
-            .to_path_buf();
-        let scope = sirius_api_proxy::master_registry::Scope {
-            region: self.core.region(),
-            environment: self.core.environment().into(),
-            platform: self.core.platform(),
+            .settings
+            .master_directory
+            .clone()
+            .ok_or(AppError::MasterDataUnavailable)?;
+        let scope = Scope {
+            region: self.settings.game.region,
+            environment: self.settings.game.environment.clone(),
+            platform: self.settings.game.platform,
         };
         tokio::task::spawn_blocking(move || {
-            let document = sirius_api_proxy::master_registry::manifest(&root, None, scope)
-                .map_err(|error| {
+            let document =
+                sirius_master::published::manifest(&root, None, scope).map_err(|error| {
                     tracing::warn!(?error, "cannot load Master manifest");
                     AppError::MasterDataUnavailable
                 })?;
@@ -160,7 +226,7 @@ impl SiriusClient {
 
     async fn master_entries_at(
         &self,
-        manifest: &sirius_api_proxy::master_registry::PublishedManifest,
+        manifest: &PublishedManifest,
         table: &str,
     ) -> Result<Arc<Value>, AppError> {
         let file = manifest
@@ -169,18 +235,18 @@ impl SiriusClient {
             .find(|file| file.name.strip_suffix(".json") == Some(table))
             .ok_or(AppError::NotFound)?;
         let root = self
-            .core
-            .master_directory()
-            .ok_or(AppError::MasterDataUnavailable)?
-            .to_path_buf();
+            .settings
+            .master_directory
+            .clone()
+            .ok_or(AppError::MasterDataUnavailable)?;
         let snapshot = manifest.snapshot.clone();
         let hash = file.sha256.clone();
         let table_name = table.to_owned();
         let table_cache = Arc::clone(&self.table_cache);
         tokio::task::spawn_blocking(move || {
-            let bytes = sirius_api_proxy::master_registry::table(
+            let bytes = sirius_master::published::table(
                 &root,
-                sirius_api_proxy::region::Region::Jp,
+                sirius_core::region::Region::Jp,
                 &snapshot,
                 &table_name,
                 &hash,
@@ -221,7 +287,7 @@ impl SiriusClient {
 
     pub async fn master_records_at(
         &self,
-        manifest: &sirius_api_proxy::master_registry::PublishedManifest,
+        manifest: &PublishedManifest,
         table: &str,
     ) -> Result<Value, AppError> {
         let entries = self.master_entries_at(manifest, table).await?;
@@ -309,20 +375,75 @@ impl SiriusClient {
         )
     }
 
+    pub fn build_master_updater(&self) -> Result<Arc<MasterUpdater>, String> {
+        let policy = self
+            .settings
+            .master_update
+            .as_ref()
+            .ok_or("Master update configuration is unavailable")?
+            .clone();
+        let directory = self
+            .settings
+            .master_directory
+            .clone()
+            .ok_or("Master directory is unavailable")?;
+        let secrets = policy
+            .secrets()
+            .map_err(|_| "Master update secrets are unavailable")?;
+        let cdn_credential = self
+            .settings
+            .game
+            .cdn_credential_env
+            .contains_key(&self.settings.game.default_cdn_root);
+        let settings = update::Settings {
+            region: self.settings.game.region,
+            directory,
+            policy,
+            secrets,
+            cdn_root: self.settings.game.default_cdn_root.clone(),
+            cdn_credential,
+            retention: None,
+            user_agent: USER_AGENT,
+        };
+        MasterUpdater::new(
+            settings,
+            Box::new(GameMasterTargets(self.core.clone())),
+            self.hub.clone(),
+        )
+        .map_err(|_| "Master updater initialization failed".into())
+    }
+
     pub fn start_worker(&self) -> Result<Option<BackgroundTask>, String> {
         let (shutdown, receiver) = tokio::sync::watch::channel(false);
         // Configuration allows exactly one Master update mode.
         let handle = if self.settings.master_update.is_some() {
-            let worker = sirius_api_proxy::master_update::MasterUpdater::new(
-                &self.settings,
-                self.core.clone(),
-            )
-            .map_err(|_| "Master updater initialization failed")?;
+            let worker = self.build_master_updater()?;
             tokio::spawn(worker.run(receiver))
-        } else if self.settings.master_sync.is_some() {
-            let worker =
-                sirius_api_proxy::master_sync::Syncer::new(&self.settings, self.core.clone())
-                    .map_err(|_| "Master synchronization initialization failed")?;
+        } else if let Some(policy) = &self.settings.master_sync {
+            let directory = self
+                .settings
+                .master_directory
+                .clone()
+                .ok_or("Master directory is unavailable")?;
+            let token = policy
+                .token()
+                .map_err(|_| "Master synchronization token is unavailable")?;
+            let scope = Scope {
+                region: self.settings.game.region,
+                environment: self.settings.game.environment.clone(),
+                platform: self.settings.game.platform,
+            };
+            let worker = Syncer::new(
+                sync::Settings {
+                    policy: policy.clone(),
+                    scope,
+                    directory,
+                    token,
+                    retention: None,
+                },
+                Some(self.hub.clone()),
+            )
+            .map_err(|_| "Master synchronization initialization failed")?;
             tokio::spawn(worker.run(receiver))
         } else {
             return Ok(None);
@@ -355,8 +476,8 @@ impl Drop for BackgroundTask {
     }
 }
 
-pub fn map_error(error: sirius_api_proxy::error::AppError) -> AppError {
-    use sirius_api_proxy::error::AppError as Upstream;
+pub fn map_error(error: UpstreamError) -> AppError {
+    use UpstreamError as Upstream;
     match error {
         Upstream::AccountUnavailable
         | Upstream::PeerAccountUnavailable
@@ -379,6 +500,7 @@ pub fn map_error(error: sirius_api_proxy::error::AppError) -> AppError {
         Upstream::PeerIdentityMismatch
         | Upstream::ProtocolDefinition
         | Upstream::Config(_)
+        | Upstream::Settings(_)
         | Upstream::Unauthorized
         | Upstream::Forbidden
         | Upstream::Protocol => AppError::UpstreamInvalidResponse,
@@ -475,7 +597,7 @@ pub fn envelope(data: Value) -> Value {
 }
 
 fn observation_status(
-    observation: &sirius_api_proxy::client::Observation,
+    observation: &Observation,
     now: chrono::DateTime<chrono::Utc>,
     ttl: Duration,
 ) -> (Option<u64>, &'static str) {
@@ -492,7 +614,7 @@ fn observation_status(
 }
 
 fn upstream_snapshot(
-    observation: &sirius_api_proxy::client::Observation,
+    observation: &Observation,
     now: chrono::DateTime<chrono::Utc>,
     ttl: Duration,
 ) -> Value {
@@ -509,7 +631,7 @@ mod health_tests {
     fn health_distinguishes_unknown_success_failure_maintenance_and_staleness() {
         let now = chrono::Utc::now();
         let ttl = Duration::from_secs(300);
-        let mut observation = sirius_api_proxy::client::Observation::default();
+        let mut observation = Observation::default();
         assert_eq!(
             upstream_snapshot(&observation, now, ttl)["status"],
             "unknown"

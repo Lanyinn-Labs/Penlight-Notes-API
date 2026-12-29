@@ -4,6 +4,7 @@ WORKDIR /app
 RUN apk add --no-cache gcc musl-dev cmake perl
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates ./crates
+COPY protocol ./protocol
 RUN mkdir -p src && \
     touch src/lib.rs && \
     printf 'fn main() {}\n' > src/main.rs && \
@@ -17,13 +18,13 @@ FROM alpine:3.21
 RUN adduser -D -H -u 10001 penlight
 RUN apk add --no-cache ca-certificates curl
 COPY --from=builder /app/target/release/penlight-notes-api /usr/local/bin/
-COPY crates/sirius-api-proxy/protocol /app/crates/sirius-api-proxy/protocol
+COPY protocol /app/protocol
 COPY data/jp-client.json /app/data/jp-client.json
 COPY --chmod=755 scripts/docker-entrypoint.sh /usr/local/bin/penlight-entrypoint
 RUN mkdir -p /app/runtime && chown penlight:penlight /app/runtime
 COPY LICENSE THIRD-PARTY-NOTICES.md docs/upstream-attribution.md /usr/share/doc/penlight-notes-api/
-COPY crates/sirius-api-proxy/LICENSE /usr/share/doc/penlight-notes-api/SIRIUS-LICENSE
-COPY crates/sirius-api-proxy/LICENSE-protobuf /usr/share/doc/penlight-notes-api/PROTOBUF-LICENSE
+COPY crates/LICENSE-sirius /usr/share/doc/penlight-notes-api/SIRIUS-LICENSE
+COPY crates/LICENSE-protobuf /usr/share/doc/penlight-notes-api/PROTOBUF-LICENSE
 WORKDIR /app
 USER penlight
 EXPOSE 8081

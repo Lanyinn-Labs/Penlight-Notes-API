@@ -68,8 +68,8 @@ impl ClientRelease {
         if !Self::is_valid_version(&release.client_version) {
             return Err("invalid JP client_version: expected X.Y.Z".into());
         }
-        if sirius_api_proxy::master::key_from_hex(&release.master.key_hex).is_err()
-            || sirius_api_proxy::master::key_from_hex(&release.master.iv_hex).is_err()
+        if sirius_master::decoder::key_from_hex(&release.master.key_hex).is_err()
+            || sirius_master::decoder::key_from_hex(&release.master.iv_hex).is_err()
         {
             return Err(
                 "invalid JP Master key_hex or iv_hex: expected 32 bytes of hexadecimal".into(),
@@ -99,9 +99,9 @@ impl ClientRelease {
     }
 
     pub fn validate_protocol(&self) -> Result<(), String> {
-        let bundle = sirius_api_proxy::protocol::ProtocolBundle::load(&self.protocol_directory)
+        let bundle = sirius_protocol::ProtocolBundle::load(&self.protocol_directory)
             .map_err(|_| "client configuration requires unavailable or invalid protocol files; update the program/protocol first")?;
-        if bundle.status.family != "jp" {
+        if bundle.status.family != sirius_core::family::Family::Jp {
             return Err("JP client configuration requires JP protocol files".into());
         }
         Ok(())

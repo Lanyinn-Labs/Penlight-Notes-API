@@ -1,0 +1,22 @@
+[package]
+name = "sirius-net"
+version = "0.0.0"
+description = "Outbound rules for requests to other services"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+sirius-core.workspace = true
+http.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["time"] }
+url.workspace = true
+

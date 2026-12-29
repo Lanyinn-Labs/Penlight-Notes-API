@@ -12,18 +12,37 @@ use serde_json::{json, Value};
 use std::{fs, path::PathBuf, sync::Arc};
 use tower::ServiceExt;
 
-fn settings() -> sirius_api_proxy::config::Config {
-    // Build the same environment-backed JP settings without mutating process environment.
-    let mut protocol: sirius_api_proxy::config::Config = serde_json::from_value(json!({
-        "region":"jp", "platform":"Android", "environment":"release",
-        "endpoint":"https://api.bang-dream-on.jp", "client_version":"1.0.4",
-        "protocol_directory":PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("crates/sirius-api-proxy/protocol/sirius/1.0.4"),
-        "api_token_env":"unused", "internal_token_env":"unused", "accounts":[],
-        "default_cdn_root":"https://static.bang-dream-on.jp",
-        "cdn_credential_env":{"https://static.bang-dream-on.jp":"PENLIGHT_CDN_PASSWORD"}
-    })).unwrap();
-    protocol.master_directory = None;
-    protocol
+fn settings() -> penlight_notes_api::config::SiriusConfig {
+    penlight_notes_api::config::SiriusConfig {
+        game: sirius_game::GameSettings {
+            region: sirius_core::region::Region::Jp,
+            platform: sirius_core::region::Platform::Android,
+            protocol_directory: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("protocol/sirius/1.0.4"),
+            environment: "release".into(),
+            endpoint: "https://api.bang-dream-on.jp".into(),
+            client_version: "1.0.4".into(),
+            session_lock: true,
+            upstream: sirius_game::UpstreamConfig::default(),
+            response_cache: Default::default(),
+            accounts: vec![],
+            account_pool: sirius_game::PoolPolicy::default(),
+            global_login: None,
+            player_id_env: None,
+            player_credential_env: None,
+            resource_snapshot: None,
+            default_cdn_root: "https://static.bang-dream-on.jp".into(),
+            cdn_credential_env: std::collections::BTreeMap::from([(
+                "https://static.bang-dream-on.jp".into(),
+                "PENLIGHT_CDN_PASSWORD".into(),
+            )]),
+            user_agent: concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION")),
+        },
+        node_routing: None,
+        master_directory: None,
+        master_update: None,
+        master_sync: None,
+    }
 }
 
 async fn get(router: axum::Router, path: &str) -> (u16, Value) {
@@ -40,7 +59,7 @@ async fn get(router: axum::Router, path: &str) -> (u16, Value) {
 async fn disabled_jp_skips_client_initialization_and_background_tasks() {
     let mut config = Config::default();
     let mut protocol = settings();
-    protocol.protocol_directory = PathBuf::from("missing-disabled-region-protocol");
+    protocol.game.protocol_directory = PathBuf::from("missing-disabled-region-protocol");
     config.regions[1].enabled = false;
     config.regions[1].sirius = Some(protocol);
     assert!(api::load_client(&config).unwrap().is_none());
@@ -59,7 +78,7 @@ async fn embedded_protocol_initializes_without_a_proxy_listener() {
     assert_eq!(status["codec"], "native");
     assert_eq!(status["version"], "1.0.4");
     let bundle =
-        sirius_api_proxy::protocol::ProtocolBundle::load(&settings().protocol_directory).unwrap();
+        sirius_protocol::ProtocolBundle::load(&settings().game.protocol_directory).unwrap();
     let player = bundle
         .pool
         .get_message_by_name("entity.PlayerData")
@@ -88,13 +107,12 @@ async fn embedded_protocol_initializes_without_a_proxy_listener() {
     let mut config = Config::default();
     config.regions[1].sirius = Some(settings());
     let (_, version) = get(api::build(Arc::new(config)), "/version").await;
-    let provenance: Value =
-        serde_json::from_str(include_str!("../crates/sirius-api-proxy/UPSTREAM.json")).unwrap();
+    let provenance: Value = serde_json::from_str(include_str!("../crates/UPSTREAM.json")).unwrap();
     assert_eq!(version["upstream_version"], provenance["version"]);
     assert_eq!(version["protocol_revision"], provenance["revision"]);
     assert_eq!(version["protocol_version"], "1.0.4");
     let mut wrong = settings();
-    wrong.region = sirius_api_proxy::region::Region::En;
+    wrong.game.region = sirius_core::region::Region::En;
     assert!(SiriusClient::new(wrong).is_err());
 }
 
@@ -173,10 +191,11 @@ fn write_snapshot(root: &std::path::Path, name: &str, version: &str, tables: &[(
     for (table, value) in &tables {
         let bytes = serde_json::to_vec(value).unwrap();
         fs::write(path.join(format!("{table}.json")), &bytes).unwrap();
-        files.push(sirius_api_proxy::master_registry::file(
-            format!("{table}.json"),
-            &bytes,
-        ));
+        files.push(sirius_master::tables::File {
+            name: format!("{table}.json"),
+            size: bytes.len() as u64,
+            sha256: sirius_core::digest::digest(&bytes),
+        });
         source.push(json!({"name":format!("{table}.bin"),"size":96,"hash":"0".repeat(64)}));
     }
     fs::write(
@@ -272,7 +291,7 @@ async fn master_reads_pin_versions_reject_tampering_and_enrich_resource_names() 
 
 #[test]
 fn upstream_errors_preserve_business_status_without_private_diagnostics() {
-    use sirius_api_proxy::error::AppError as Upstream;
+    use sirius_core::error::AppError as Upstream;
     assert!(matches!(
         map_error(Upstream::Grpc(16)),
         AppError::UpstreamAuthenticationUnavailable
@@ -315,9 +334,9 @@ async fn master_updater_status_is_read_only_and_missing_secrets_fail_startup() {
 
     let mut config = settings();
     config.master_directory = Some(PathBuf::from("unused-test-store"));
-    config.master_update = Some(sirius_api_proxy::config::MasterUpdateConfig {
+    config.master_update = Some(sirius_master_pipeline::update::MasterUpdateConfig {
         network: Default::default(),
-        cdn_authorization: sirius_api_proxy::config::CdnAuthorization::Basic,
+        cdn_authorization: sirius_net::authorization::CdnAuthorization::Basic,
         username_env: Some("PENLIGHT_TEST_MISSING_CDN_USERNAME_672b7111".into()),
         key_hex_env: "PENLIGHT_TEST_MISSING_KEY".into(),
         iv_hex_env: "PENLIGHT_TEST_MISSING_IV".into(),
@@ -325,10 +344,7 @@ async fn master_updater_status_is_read_only_and_missing_secrets_fail_startup() {
     });
     config.validate().unwrap();
     let client = SiriusClient::new(config).unwrap();
-    assert_eq!(
-        client.core.master_update_status().await["status"],
-        "pending"
-    );
+    assert_eq!(client.master_update_status()["status"], "pending");
     assert!(client.start_worker().is_err());
 }
 

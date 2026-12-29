@@ -8,6 +8,8 @@
 !data/**
 !crates/
 !crates/**
+!protocol/
+!protocol/**
 !LICENSE
 !THIRD-PARTY-NOTICES.md
 !docs/

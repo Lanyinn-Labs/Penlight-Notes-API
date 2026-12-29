@@ -4,7 +4,49 @@ use std::{
 
 use crate::{client_release::ClientRelease, ranking::CachePolicy, region::Region};
 
-pub type SiriusConfig = sirius_api_proxy::config::Config;
+#[derive(Clone)]
+pub struct SiriusConfig {
+    pub game: sirius_game::GameSettings,
+    pub node_routing: Option<sirius_routing::Config>,
+    pub master_directory: Option<PathBuf>,
+    pub master_update: Option<sirius_master_pipeline::update::MasterUpdateConfig>,
+    pub master_sync: Option<sirius_master_pipeline::sync::Config>,
+}
+
+impl SiriusConfig {
+    pub fn validate(&self) -> Result<(), sirius_core::error::AppError> {
+        self.game
+            .validate(sirius_global_sdk::OriginPolicy::Official)?;
+        if let Some(routing) = &self.node_routing {
+            routing.validate(self.game.region)?;
+        }
+        if self.master_update.is_some() && self.master_sync.is_some() {
+            return Err(sirius_core::error::AppError::Config(
+                "configure either master_update or master_sync, not both",
+            ));
+        }
+        if let Some(update) = &self.master_update {
+            let has_cdn_cred = self
+                .game
+                .cdn_credential_env
+                .contains_key(&self.game.default_cdn_root);
+            update.validate(
+                self.game.region,
+                self.master_directory.as_deref(),
+                has_cdn_cred,
+            )?;
+        }
+        if let Some(sync) = &self.master_sync {
+            if self.master_directory.is_none() {
+                return Err(sirius_core::error::AppError::Config(
+                    "master_sync requires master_directory",
+                ));
+            }
+            sync.validate()?;
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone)]
 pub struct RegionConfig {
@@ -233,7 +275,7 @@ fn validate_master_secrets<F: Fn(&str) -> Option<String>>(
                     return Err("invalid PENLIGHT_CDN_USERNAME".into());
                 }
                 if name.starts_with("PENLIGHT_MASTER_")
-                    && sirius_api_proxy::master::key_from_hex(value).is_err()
+                    && sirius_master::decoder::key_from_hex(value).is_err()
                 {
                     return Err(format!("invalid {name}: expected 32 bytes of hexadecimal"));
                 }
@@ -293,7 +335,7 @@ fn jp_protocol<F: Fn(&str) -> Option<String>>(
                         .filter(|name| !name.is_empty())
                         .ok_or("PENLIGHT_JP_ACCOUNTS contains an invalid name or path")?
                         .to_owned();
-                    Ok(sirius_api_proxy::accounts::AccountConfig {
+                    Ok(sirius_game::AccountConfig {
                         name,
                         credentials_file: Some(path),
                         player_id_env: None,
@@ -312,7 +354,7 @@ fn jp_protocol<F: Fn(&str) -> Option<String>>(
     let master_directory = master_directory
         .or_else(|| (!snapshot).then(|| PathBuf::from("artifacts/jp/master-store")));
     let interval = values.parse("PENLIGHT_JP_MASTER_INTERVAL_SECONDS", 300u64)?;
-    let mut upstream = sirius_api_proxy::config::UpstreamConfig::default();
+    let mut upstream = sirius_game::UpstreamConfig::default();
     upstream.timeout_ms = values.parse("PENLIGHT_JP_TIMEOUT_MS", upstream.timeout_ms)?;
     upstream.max_inflight = values.parse("PENLIGHT_JP_MAX_INFLIGHT", upstream.max_inflight)?;
     upstream.anonymous_max_inflight =
@@ -336,7 +378,7 @@ fn jp_protocol<F: Fn(&str) -> Option<String>>(
     let response_cache = if cache_ttl == 0 {
         Default::default()
     } else {
-        sirius_api_proxy::response_cache::Config::Memory {
+        sirius_cache::Config::Memory {
             ttl_ms: cache_ttl
                 .checked_mul(1000)
                 .ok_or("invalid PENLIGHT_JP_CACHE_TTL_SECONDS")?,
@@ -347,24 +389,25 @@ fn jp_protocol<F: Fn(&str) -> Option<String>>(
             max_entry_bytes: 8 * 1024 * 1024,
         }
     };
-    let node_routing = values.optional("PENLIGHT_JP_PEER_URL").map(|origin| {
-        sirius_api_proxy::node_routing::Config {
-            targets: vec![sirius_api_proxy::node_routing::TargetConfig {
-                name: "peer".into(),
-                origin,
-                token_env: "PENLIGHT_JP_PEER_TOKEN".into(),
-                priority: 10,
-                regional_paths: true,
-                allow_http: false,
-            }],
-            ..Default::default()
-        }
-    });
+    let node_routing =
+        values
+            .optional("PENLIGHT_JP_PEER_URL")
+            .map(|origin| sirius_routing::Config {
+                targets: vec![sirius_routing::TargetConfig {
+                    name: "peer".into(),
+                    origin,
+                    token_env: "PENLIGHT_JP_PEER_TOKEN".into(),
+                    priority: 10,
+                    regional_paths: true,
+                    allow_http: false,
+                }],
+                ..Default::default()
+            });
     if node_routing.is_some() && !values.has("PENLIGHT_JP_PEER_TOKEN") {
         return Err("peer routing requires PENLIGHT_JP_PEER_TOKEN".into());
     }
     let master_update = if mode == MasterMode::Download {
-        let mut network = sirius_api_proxy::master_update::Network::master();
+        let mut network = sirius_net::download::Network::master();
         network.connect_timeout_ms = values.parse(
             "PENLIGHT_JP_MASTER_CONNECT_TIMEOUT_MS",
             network.connect_timeout_ms,
@@ -386,10 +429,10 @@ fn jp_protocol<F: Fn(&str) -> Option<String>>(
         )?;
         network.proxy_url_env = upstream.proxy_url_env.clone();
         network.proxy_authorization_env = upstream.proxy_authorization_env.clone();
-        Some(sirius_api_proxy::config::MasterUpdateConfig {
+        Some(sirius_master_pipeline::update::MasterUpdateConfig {
             network,
             interval_seconds: interval,
-            cdn_authorization: sirius_api_proxy::config::CdnAuthorization::Basic,
+            cdn_authorization: sirius_net::authorization::CdnAuthorization::Basic,
             username_env: Some("PENLIGHT_CDN_USERNAME".into()),
             key_hex_env: "PENLIGHT_MASTER_KEY_HEX".into(),
             iv_hex_env: "PENLIGHT_MASTER_IV_HEX".into(),
@@ -398,7 +441,7 @@ fn jp_protocol<F: Fn(&str) -> Option<String>>(
         None
     };
     let master_sync = if mode == MasterMode::Sync {
-        Some(sirius_api_proxy::master_sync::Config {
+        Some(sirius_master_pipeline::sync::Config {
             origin: values
                 .optional("PENLIGHT_JP_MASTER_SYNC_ORIGIN")
                 .ok_or("sync requires PENLIGHT_JP_MASTER_SYNC_ORIGIN")?,
@@ -414,54 +457,46 @@ fn jp_protocol<F: Fn(&str) -> Option<String>>(
     };
     let cdn = release.cdn_root.as_str();
     let config = SiriusConfig {
-        region: sirius_api_proxy::region::Region::Jp,
-        platform: Some(sirius_api_proxy::region::Platform::Android),
-        environment: "release".into(),
-        endpoint: values
-            .optional("PENLIGHT_JP_ENDPOINT")
-            .unwrap_or_else(|| release.endpoint.clone()),
-        client_version: values
-            .optional("PENLIGHT_JP_CLIENT_VERSION")
-            .unwrap_or_else(|| release.client_version.clone()),
-        protocol_directory: values
-            .path("PENLIGHT_JP_PROTOCOL_DIR")
-            .unwrap_or_else(|| release.protocol_directory.clone()),
-        session_lock: values.parse("PENLIGHT_JP_SESSION_LOCK", true)?,
-        accounts,
-        account_pool: sirius_api_proxy::accounts::PoolPolicy {
-            failure_threshold: values.parse("PENLIGHT_JP_ACCOUNT_FAILURE_THRESHOLD", 2)?,
-            cooldown_seconds: values.parse("PENLIGHT_JP_ACCOUNT_COOLDOWN_SECONDS", 30)?,
+        game: sirius_game::GameSettings {
+            region: sirius_core::region::Region::Jp,
+            platform: sirius_core::region::Platform::Android,
+            environment: "release".into(),
+            endpoint: values
+                .optional("PENLIGHT_JP_ENDPOINT")
+                .unwrap_or_else(|| release.endpoint.clone()),
+            client_version: values
+                .optional("PENLIGHT_JP_CLIENT_VERSION")
+                .unwrap_or_else(|| release.client_version.clone()),
+            protocol_directory: values
+                .path("PENLIGHT_JP_PROTOCOL_DIR")
+                .unwrap_or_else(|| release.protocol_directory.clone()),
+            session_lock: values.parse("PENLIGHT_JP_SESSION_LOCK", true)?,
+            accounts,
+            account_pool: sirius_game::PoolPolicy {
+                failure_threshold: values.parse("PENLIGHT_JP_ACCOUNT_FAILURE_THRESHOLD", 2)?,
+                cooldown_seconds: values.parse("PENLIGHT_JP_ACCOUNT_COOLDOWN_SECONDS", 30)?,
+            },
+            upstream,
+            response_cache,
+            default_cdn_root: cdn.into(),
+            cdn_credential_env: BTreeMap::from([(cdn.into(), "PENLIGHT_CDN_PASSWORD".into())]),
+            player_id_env: None,
+            player_credential_env: None,
+            global_login: None,
+            resource_snapshot: None,
+            user_agent: concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION")),
         },
-        upstream,
-        response_cache,
         node_routing,
         master_directory,
         master_update,
         master_sync,
-        default_cdn_root: cdn.into(),
-        cdn_credential_env: BTreeMap::from([(cdn.into(), "PENLIGHT_CDN_PASSWORD".into())]),
-        api_token_env: "PENLIGHT_UNUSED_API_TOKEN".into(),
-        internal_token_env: "PENLIGHT_UNUSED_INTERNAL_TOKEN".into(),
-        listen: None,
-        tls: None,
-        http_compression: None,
-        master_retention: None,
-        access_log: None,
-        logging: None,
-        client_auth: None,
-        peer_token_env: None,
-        asset_dispatch: None,
-        master_database: None,
-        master_git: None,
-        master_notify: None,
-        player_id_env: None,
-        player_credential_env: None,
-        global_login: None,
-        resource_snapshot: None,
     };
     config.validate().map_err(|error| match error {
-        sirius_api_proxy::error::AppError::Config(reason) => {
+        sirius_core::error::AppError::Config(reason) => {
             format!("invalid JP configuration: {reason}")
+        }
+        sirius_core::error::AppError::Settings(problems) => {
+            format!("invalid JP configuration:{}", problems.under_heading())
         }
         _ => "invalid JP protocol, account pool or Master policy".into(),
     })?;
@@ -547,13 +582,13 @@ mod tests {
         let config = load(&[("PENLIGHT_JP_ACCOUNTS", "secrets/a.json, secrets/b.json")]).unwrap();
         let protocol = config.regions[1].sirius.as_ref().unwrap();
         assert_eq!(
-            protocol.client_version,
+            protocol.game.client_version,
             ClientRelease::bundled().unwrap().client_version
         );
-        assert_eq!(protocol.accounts.len(), 2);
-        assert_eq!(protocol.accounts[1].name, "b");
+        assert_eq!(protocol.game.accounts.len(), 2);
+        assert_eq!(protocol.game.accounts[1].name, "b");
         assert_eq!(
-            protocol.accounts[1].credentials_file.as_deref(),
+            protocol.game.accounts[1].credentials_file.as_deref(),
             Some(std::path::Path::new("secrets/b.json"))
         );
         assert_eq!(
@@ -581,8 +616,8 @@ mod tests {
         ])
         .unwrap();
         let protocol = config.regions[1].sirius.as_ref().unwrap();
-        assert!(protocol.accounts.is_empty());
-        assert_eq!(protocol.client_version, "1.0.3");
+        assert!(protocol.game.accounts.is_empty());
+        assert_eq!(protocol.game.client_version, "1.0.3");
     }
 
     #[test]
@@ -635,7 +670,7 @@ mod tests {
     #[test]
     fn upstream_133_controls_validate_before_startup() {
         let config = load(&[("PENLIGHT_JP_ONLINE", "true")]).unwrap();
-        let upstream = &config.regions[1].sirius.as_ref().unwrap().upstream;
+        let upstream = &config.regions[1].sirius.as_ref().unwrap().game.upstream;
         assert!(upstream.coalesce_public_reads);
         assert_eq!(upstream.version_max_age_seconds, 600);
         for (name, value) in [
@@ -742,10 +777,10 @@ mod tests {
         ])
         .unwrap();
         let protocol = config.regions[1].sirius.as_ref().unwrap();
-        assert_eq!(protocol.accounts[0].name, "existing");
+        assert_eq!(protocol.game.accounts[0].name, "existing");
         assert!(matches!(
-            protocol.response_cache,
-            sirius_api_proxy::response_cache::Config::Memory { ttl_ms: 15000, .. }
+            protocol.game.response_cache,
+            sirius_cache::Config::Memory { ttl_ms: 15000, .. }
         ));
         assert_eq!(
             protocol.node_routing.as_ref().unwrap().targets[0].origin,
