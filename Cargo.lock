@@ -1148,7 +1148,7 @@ dependencies = [
 
 [[package]]
 name = "penlight-notes-api"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "axum",
  "chrono",
